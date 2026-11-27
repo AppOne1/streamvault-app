@@ -723,7 +723,9 @@ export async function resolveDirectMediaStream(
     !preResolvedDirectUrl.includes('/api/media/stream') &&
     !preResolvedDirectUrl.includes('/api/media/file/') &&
     !preResolvedDirectUrl.includes('/api/media/audio/') &&
-    !preResolvedDirectUrl.includes('savevideo.uz')
+    !preResolvedDirectUrl.includes('savevideo.uz') &&
+    (!preResolvedDirectUrl.includes('fastsaver.io') ||
+      preResolvedDirectUrl.includes(`quality=${requestedHeight}`))
   ) {
     const raw = unwrapRawMediaUrl(preResolvedDirectUrl.trim());
     const wrapped = wrapStreamUrl(
@@ -801,30 +803,73 @@ export async function resolveDirectMediaStream(
       : originalUrl.split('?')[0] || originalUrl;
 
     const heightsToTry = ytId
-      ? requestedHeight <= 360
+      ? isAudio
+        ? [360]
+        : requestedHeight <= 360
         ? [360]
         : requestedHeight <= 480
         ? [480, 360]
         : requestedHeight <= 720
         ? [720, 480, 360]
-        : Array.from(new Set([requestedHeight, 720, 360]))
+        : Array.from(new Set([requestedHeight, 720, 480, 360]))
       : [requestedHeight];
 
     for (const tryHeight of heightsToTry) {
-      onProgress?.(4);
+      onProgress?.(6);
       const startEndpoint = ytId
         ? 'https://savevideo.uz/api/yt/start'
         : 'https://savevideo.uz/api/download';
       const startPayload = ytId
-        ? { url: normalizedTargetUrl, height: tryHeight, audio: isAudio }
+        ? { url: normalizedTargetUrl, height: tryHeight, audio: false }
         : { url: normalizedTargetUrl };
 
       const data = await smartFetchJson(startEndpoint, {
         method: 'POST',
         headers: { Referer: 'https://savevideo.uz/' },
         body: startPayload,
-        timeoutMs: 12000
+        timeoutMs: 14000
       });
+
+      // Handle immediate synchronous `direct_url` response (e.g. fastsaver.io or fbcdn direct stream)
+      if (data && typeof data.direct_url === 'string' && data.direct_url.startsWith('http')) {
+        onProgress?.(99);
+        const rawDirectUrl = data.direct_url;
+        const fileSize = typeof data.file_size === 'number' && data.file_size > 0 ? data.file_size : 0;
+        const isNative = isCapacitorOrNative();
+        const primaryStreamUrl = isNative
+          ? wrapWithNativeLocalProxy(rawDirectUrl)
+          : getApiUrl(
+              `/api/media/proxy-stream?url=${encodeURIComponent(rawDirectUrl)}&ext=${
+                isAudio ? 'mp3' : data.ext || 'mp4'
+              }&title=${encodeURIComponent(
+                data.title || 'video'
+              )}&sourceUrl=${encodeURIComponent(originalUrl)}&quality=${tryHeight}`
+            );
+
+        const fallbackList = isNative
+          ? [rawDirectUrl].filter((u) => u !== primaryStreamUrl)
+          : [
+              getApiUrl(
+                `/api/media/stream?url=${encodeURIComponent(originalUrl)}&quality=${tryHeight}&audio=${
+                  isAudio ? '1' : '0'
+                }`
+              )
+            ];
+
+        return {
+          url: primaryStreamUrl,
+          fallbackUrls: fallbackList,
+          isRealExtracted: true,
+          mimeType: isAudio ? 'audio/mpeg' : 'video/mp4',
+          estimatedBytes: fileSize > 0 ? fileSize : undefined,
+          title: data.title,
+          thumbnail: ytId
+            ? getSafeThumbnail('', ytId)
+            : igShortcode
+            ? getSafeThumbnail(`/api/media/thumbnail?ig=${igShortcode}`)
+            : undefined
+        };
+      }
 
       if (data && data.task_id) {
         // Poll up to 130 times so even 60-minute Long YouTube videos finish muxing cleanly!
@@ -853,13 +898,25 @@ export async function resolveDirectMediaStream(
             onProgress?.(99);
             const resolvedTaskId = stData.task_id || data.task_id;
             const token = stData.file_token || '';
-            const rawSaveVideoUrl = isAudio
+            const hasDirectUrl =
+              typeof stData.direct_url === 'string' && stData.direct_url.startsWith('http');
+            const rawSaveVideoUrl = hasDirectUrl
+              ? stData.direct_url
+              : isAudio
               ? `https://savevideo.uz/api/audio/${resolvedTaskId}?t=${encodeURIComponent(token)}`
               : `https://savevideo.uz/api/file/${resolvedTaskId}?t=${encodeURIComponent(token)}`;
 
             const isNative = isCapacitorOrNative();
             const primaryStreamUrl = isNative
               ? wrapWithNativeLocalProxy(rawSaveVideoUrl)
+              : hasDirectUrl
+              ? getApiUrl(
+                  `/api/media/proxy-stream?url=${encodeURIComponent(rawSaveVideoUrl)}&ext=${
+                    isAudio ? 'mp3' : stData.ext || 'mp4'
+                  }&title=${encodeURIComponent(
+                    stData.title || 'video'
+                  )}&sourceUrl=${encodeURIComponent(originalUrl)}&quality=${tryHeight}`
+                )
               : getApiUrl(
                   isAudio
                     ? `/api/media/audio/${resolvedTaskId}?t=${encodeURIComponent(token)}&sourceUrl=${encodeURIComponent(

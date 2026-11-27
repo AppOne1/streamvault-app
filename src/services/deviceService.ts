@@ -260,14 +260,14 @@ export function buildAppShareMessage(referralCode?: string, language: Language =
   const code = (referralCode || 'OD-9X4K7M2P').trim();
 
   if (language === 'ar') {
-    return `🚀 تحميل من إنستغرام (وان داونلود) | أسرع برنامج لتحميل المنشورات وريلز وستوري والصوتيات بجودة أصلية وتشغيل بدون نت!\n🎁 حمّل التطبيق الآن وادخل كود الإحالة الخاص بي عند التسجيل: ${code}`;
+    return `🚀 وان داونلود (مدير التحميل والمشغل) | أسرع برنامج لتحميل الفيديوهات والمقاطع والصوتيات بجودة أصلية وتشغيل بدون نت!\n🎁 حمّل التطبيق الآن وادخل كود الإحالة الخاص بي عند التسجيل: ${code}`;
   }
 
   if (language === 'en') {
-    return `🚀 Instagram Downloader (OneDownload) | Fast Post, Reels, Story & Audio Downloader with Offline Playback!\n🎁 Install now and enter my referral code during sign-up: ${code}`;
+    return `🚀 OneDownload (Media Manager & Player) | Fast Video, Clip & Audio Download Manager with Offline Playback!\n🎁 Install now and enter my referral code during sign-up: ${code}`;
   }
 
-  return `🚀 دانلود از اینستاگرام (وان دانلود) | دانلود سریع پست، ریلز، استوری و صوت از اینستاگرام با کیفیت اصلی و پخش آفلاین!\n🎁 همین حالا نصب کن و هنگام ثبت‌نام کد معرف من رو وارد کن: ${code}`;
+  return `🚀 وان دانلود (مدیریت دانلود و پلیر) | دانلود سریع ویدیو، کلیپ و فایل صوتی با کیفیت اصلی و پخش آفلاین!\n🎁 همین حالا نصب کن و هنگام ثبت‌نام کد معرف من رو وارد کن: ${code}`;
 }
 
 /**

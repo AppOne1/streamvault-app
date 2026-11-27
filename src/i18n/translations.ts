@@ -2,10 +2,10 @@ import { Language } from '../types';
 
 export const translations = {
   en: {
-    appName: 'Instagram Downloader (OneDownload)',
-    appTitle: 'Instagram Downloader (OneDownload)',
-    appSubtitle: 'Fast Post, Reels, Story & Audio Downloader • Instagram',
-    tagline: 'Fast Post, Reels, Story & Audio Downloader • Instagram',
+    appName: 'OneDownload (Media Manager & Player)',
+    appTitle: 'OneDownload (Media Manager & Player)',
+    appSubtitle: 'Fast Video, Clip & Audio Download Manager',
+    tagline: 'Fast Video, Clip & Audio Download Manager with Offline Player',
     invalidUrlError: 'Please enter a valid link',
 
     // App Security Lock
@@ -21,7 +21,7 @@ export const translations = {
     tabSettings: 'Settings',
 
     // URL input
-    inputPlaceholder: 'Paste Instagram Post, Reels, or Story URL here...',
+    inputPlaceholder: 'Paste video, clip, or audio link here...',
     analyzeButton: 'Analyze Link',
     analyzing: 'Parsing Media Streams...',
     pasteClipboard: 'Paste',
@@ -30,11 +30,11 @@ export const translations = {
     urlDetectedFromShare: 'Link detected from external share!',
 
     // Platform badges
-    platformYouTube: 'Instagram (Reels)',
-    platformTikTok: 'Instagram (Post)',
-    platformInstagram: 'Instagram',
-    platformTwitter: 'Instagram (Story)',
-    platformFacebook: 'Instagram',
+    platformYouTube: 'HD Video',
+    platformTikTok: 'Video Clip',
+    platformInstagram: 'Media Post',
+    platformTwitter: 'Short Clip',
+    platformFacebook: 'Web Video',
     platformVimeo: 'Vimeo',
     platformSoundCloud: 'SoundCloud',
     platformPinterest: 'Pinterest',
@@ -61,7 +61,7 @@ export const translations = {
     // Download Manager
     downloadsHeader: 'Download Tasks',
     queueEmpty: 'No active or past downloads in queue',
-    startNewPrompt: 'Paste an Instagram post, reels, or story link above to start downloading',
+    startNewPrompt: 'Paste a video, clip, or audio link above to start downloading',
     filterAll: 'All',
     filterActive: 'Active',
     filterCompleted: 'Completed',
@@ -139,7 +139,7 @@ export const translations = {
     freePlan: 'Free Tier',
     storageQuota: 'Cloud Vault Quota',
     unlimitedSpeed: 'Unlimited 4K Streams Enabled',
-    authModalTitle: 'Instagram Downloader (OneDownload)',
+    authModalTitle: 'OneDownload (Media Manager & Player)',
     authModalDesc: 'Sign in to sync your download history, unlock 4K 60FPS extraction, and access cloud storage.',
     emailLabel: 'Email Address',
     passwordLabel: 'Password',
@@ -166,10 +166,10 @@ export const translations = {
   },
 
   fa: {
-    appName: 'دانلود از اینستاگرام (وان دانلود)',
-    appTitle: 'دانلود از اینستاگرام (وان دانلود)',
-    appSubtitle: 'دانلود سریع پست، ریلز، استوری و صوت با کیفیت اصلی',
-    tagline: 'دانلود سریع پست، ریلز، استوری و صوت از اینستاگرام با کیفیت اصلی و پخش آفلاین',
+    appName: 'وان دانلود (مدیریت دانلود و پلیر)',
+    appTitle: 'وان دانلود (مدیریت دانلود و پلیر)',
+    appSubtitle: 'دانلود سریع ویدیو، کلیپ و فایل صوتی با کیفیت اصلی',
+    tagline: 'دانلود سریع ویدیو، کلیپ و فایل صوتی با کیفیت اصلی و پخش آفلاین',
     invalidUrlError: 'لطفاً یک لینک معتبر وارد کنید',
 
     // App Security Lock
@@ -185,7 +185,7 @@ export const translations = {
     tabSettings: 'تنظیمات',
 
     // URL input
-    inputPlaceholder: 'لینک پست، ریلز یا استوری اینستاگرام را وارد کنید...',
+    inputPlaceholder: 'لینک ویدیو، کلیپ یا فایل صوتی را اینجا وارد کنید...',
     analyzeButton: 'تحلیل پیوند',
     analyzing: 'در حال بررسی جریان‌های رسانه...',
     pasteClipboard: 'جای‌گذاری',
@@ -194,15 +194,15 @@ export const translations = {
     urlDetectedFromShare: 'پیوند اشتراک‌گذاری‌شده از برنامه دیگر شناسایی شد!',
 
     // Platform badges
-    platformYouTube: 'اینستاگرام (ریلز)',
-    platformTikTok: 'اینستاگرام (پست)',
-    platformInstagram: 'اینستاگرام',
-    platformTwitter: 'اینستاگرام (استوری)',
-    platformFacebook: 'اینستاگرام',
+    platformYouTube: 'ویدیو HD',
+    platformTikTok: 'کلیپ ویدیویی',
+    platformInstagram: 'رسانه تصویری',
+    platformTwitter: 'کلیپ کوتاه',
+    platformFacebook: 'ویدیو وب',
     platformVimeo: 'ویمیو',
     platformSoundCloud: 'ساوندکلاود',
     platformPinterest: 'پینترست',
-    platformGeneric: 'پست / ریلز / استوری',
+    platformGeneric: 'فایل رسانه‌ای',
 
     // Media Result Modal / Card
     mediaFound: 'مشخصات رسانه با موفقیت دریافت شد',
@@ -225,7 +225,7 @@ export const translations = {
     // Download Manager
     downloadsHeader: 'فهرست دانلودها',
     queueEmpty: 'هیچ دانلودی در صف یا تاریخچه وجود ندارد',
-    startNewPrompt: 'برای شروع نخستین دانلود، لینک پست، ریلز یا استوری اینستاگرام را در بالا وارد کنید',
+    startNewPrompt: 'برای شروع نخستین دانلود، لینک ویدیو، کلیپ یا فایل صوتی را در بالا وارد کنید',
     filterAll: 'همه',
     filterActive: 'در حال دانلود',
     filterCompleted: 'تکمیل‌شده',
@@ -303,7 +303,7 @@ export const translations = {
     freePlan: 'طرح پایه',
     storageQuota: 'فضای ذخیره‌سازی ابری',
     unlimitedSpeed: 'سرعت نامحدود 4K فعال است',
-    authModalTitle: 'دانلود از اینستاگرام (وان دانلود)',
+    authModalTitle: 'وان دانلود (مدیریت دانلود و پلیر)',
     authModalDesc: 'برای همگام‌سازی تاریخچه دانلودها و دسترسی به فایل‌ها وارد شوید.',
     emailLabel: 'نشانی ایمیل',
     passwordLabel: 'رمز عبور',
@@ -330,10 +330,10 @@ export const translations = {
   },
 
   ar: {
-    appName: 'تحميل من إنستغرام (وان داونلود)',
-    appTitle: 'تحميل من إنستغرام (وان داونلود)',
-    appSubtitle: 'تحميل سريع للمنشورات، ريلز، ستوري والصوتيات • إنستغرام',
-    tagline: 'تحميل سريع للمنشورات، ريلز، ستوري والصوتيات من إنستغرام بجودة أصلية',
+    appName: 'وان داونلود (مدير التحميل والمشغل)',
+    appTitle: 'وان داونلود (مدير التحميل والمشغل)',
+    appSubtitle: 'تحميل سريع للفيديوهات والمقاطع والصوتيات بجودة أصلية',
+    tagline: 'تحميل سريع للفيديوهات والمقاطع والصوتيات بجودة أصلية وتشغيل بدون إنترنت',
     invalidUrlError: 'يرجى إدخال رابط صحيح',
 
     // App Security Lock
@@ -349,7 +349,7 @@ export const translations = {
     tabSettings: 'الإعدادات',
 
     // URL input
-    inputPlaceholder: 'أدخل رابط منشور أو ريلز أو ستوري إنستغرام...',
+    inputPlaceholder: 'أدخل رابط الفيديو أو المقطع أو الملف الصوتي هنا...',
     analyzeButton: 'تحليل الرابط',
     analyzing: 'جاري فحص وتحليل الوسائط...',
     pasteClipboard: 'لصق الرابط',
@@ -358,11 +358,11 @@ export const translations = {
     urlDetectedFromShare: 'تم اكتشاف رابط مشارك من تطبيق آخر!',
 
     // Platform badges
-    platformYouTube: 'إنستغرام (ريلز)',
-    platformTikTok: 'إنستغرام (منشور)',
-    platformInstagram: 'إنستغرام',
-    platformTwitter: 'إنستغرام (ستوري)',
-    platformFacebook: 'إنستغرام',
+    platformYouTube: 'فيديو HD',
+    platformTikTok: 'مقطع فيديو',
+    platformInstagram: 'وسائط مرئية',
+    platformTwitter: 'مقطع قصير',
+    platformFacebook: 'فيديو ويب',
     platformVimeo: 'فيميو',
     platformSoundCloud: 'ساوند كلاود',
     platformPinterest: 'بينترست',
@@ -389,7 +389,7 @@ export const translations = {
     // Download Manager
     downloadsHeader: 'قائمة التنزيلات',
     queueEmpty: 'لا توجد تنزيلات نشطة أو سابقة في القائمة',
-    startNewPrompt: 'الصق رابط منشور أو ريلز أو ستوري إنستغرام في الأعلى لبدء التحميل فوراً',
+    startNewPrompt: 'الصق رابط الفيديو أو الملف الصوتي في الأعلى لبدء التحميل فوراً',
     filterAll: 'الكل',
     filterActive: 'جاري التحميل',
     filterCompleted: 'المكتملة',
@@ -467,7 +467,7 @@ export const translations = {
     freePlan: 'الباقة المجانية',
     storageQuota: 'مساحة التخزين السحابي',
     unlimitedSpeed: 'تحميل 4K غير محدود مفعل',
-    authModalTitle: 'تحميل من إنستغرام (وان داونلود)',
+    authModalTitle: 'وان داونلود (مدير التحميل والمشغل)',
     authModalDesc: 'سجّل الدخول لمزامنة تنزيلاتك وتفعيل التحميل الفوري بجودة 4K.',
     emailLabel: 'البريد الإلكتروني',
     passwordLabel: 'كلمة المرور',

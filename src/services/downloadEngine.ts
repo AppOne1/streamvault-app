@@ -535,11 +535,15 @@ export class DownloadEngine {
         );
       } catch (err: any) {
         if (signal.aborted || err?.name === 'AbortError') throw err;
-        // If we already downloaded a valid media file (e.g. 95%+ of estimated size) and a resume Range request hits 416 EOF, finalize immediately!
+        // If we already downloaded a valid media file and a subsequent Range slice hits 416 EOF (or >= 85% of estimated size), finalize immediately!
         const estOrKnown = knownTotalBytes || task.totalBytes || 0;
+        const errMsg = String(err?.message || '');
         if (
           receivedBytes >= minRequiredBytes &&
-          (estOrKnown === 0 || receivedBytes >= estOrKnown * 0.85)
+          (errMsg.includes('416') ||
+            (isBackendRoute && receivedBytes >= BACKEND_SLICE_BYTES && knownTotalBytes === 0) ||
+            estOrKnown === 0 ||
+            receivedBytes >= estOrKnown * 0.85)
         ) {
           break;
         }
@@ -551,6 +555,10 @@ export class DownloadEngine {
           continue;
         }
         throw err;
+      }
+
+      if (res.status === 416 && receivedBytes >= minRequiredBytes) {
+        break;
       }
 
       const contentRangeHeader = res.headers.get('content-range') || '';
@@ -724,8 +732,9 @@ export class DownloadEngine {
       }
 
       // Slice or stream finished reading cleanly (`done === true`):
-      // If we are fetching sequential 2MB Range slices (or partial stream) and still have remaining bytes to fetch,
-      // continue immediately to the next slice without counting it as an error retry!
+      // 1) If knownTotalBytes > 0 and we haven't reached knownTotalBytes yet, continue to next 2MB slice.
+      // 2) If isBackendRoute && isPartialRange && knownTotalBytes === 0 (backend spooler sent Content-Range: bytes start-end/* while spooling live stream),
+      //    continue fetching sequential 2MB slices as long as passBytesRead > 0!
       if (knownTotalBytes > 0 && receivedBytes > 0 && receivedBytes < knownTotalBytes) {
         if (passBytesRead > 0) {
           sliceRetries = 0;
@@ -739,6 +748,9 @@ export class DownloadEngine {
         if (receivedBytes < minRequiredBytes) {
           throw new Error('وقفه در دریافت استریم — لطفاً تلاش مجدد کنید');
         }
+      } else if (isBackendRoute && isPartialRange && knownTotalBytes === 0 && passBytesRead > 0) {
+        sliceRetries = 0;
+        continue;
       }
 
       break;

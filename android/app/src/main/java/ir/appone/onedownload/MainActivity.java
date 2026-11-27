@@ -1,19 +1,25 @@
 package ir.appone.onedownload;
 
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.pm.ActivityInfo;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.IBinder;
+import android.os.Parcel;
 import android.os.PowerManager;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.widget.Toast;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import java.io.BufferedReader;
@@ -38,6 +44,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
@@ -49,8 +56,28 @@ public class MainActivity extends BridgeActivity {
     private PowerManager.WakeLock cpuWakeLock = null;
     private WifiManager.WifiLock wifiLock = null;
 
+    private static final int BAZAAR_PURCHASE_REQUEST_CODE = 10041;
+    private static final String BAZAAR_PACKAGE_NAME = "com.farsitel.bazaar";
+    private static final String BAZAAR_BILLING_DESCRIPTOR = "com.android.vending.billing.IInAppBillingService";
+    private volatile IBinder bazaarBillingBinder = null;
+    private volatile String pendingBazaarSku = "";
+
+    private final ServiceConnection bazaarServiceConn = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            bazaarBillingBinder = service;
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            bazaarBillingBinder = null;
+        }
+    };
+
     private static final Pattern SAVEVIDEO_TASK_PATTERN =
         Pattern.compile("savevideo\\.uz/api/(file|audio)/([A-Za-z0-9_-]+)");
+    private static final Pattern FASTSAVER_DL_PATTERN =
+        Pattern.compile("fastsaver\\.io/dl\\?([^#]+)");
 
     private static class NativeSpoolEntry {
         final File file;
@@ -80,9 +107,208 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         // Lock main app UI in Portrait so it never rotates when phone rotation lock is enabled
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        bindCafeBazaarBillingService();
         if (this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().addJavascriptInterface(new OneDownloadNativeBridge(), "OneDownloadNative");
+            WebView wv = this.bridge.getWebView();
+            wv.addJavascriptInterface(new OneDownloadNativeBridge(), "OneDownloadNative");
+            wv.addJavascriptInterface(new AndroidBazaarBridge(), "AndroidBazaar");
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            unbindService(bazaarServiceConn);
+        } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
+    private void bindCafeBazaarBillingService() {
+        try {
+            Intent serviceIntent = new Intent("ir.cafebazaar.pardakht.InAppBillingService.BIND");
+            serviceIntent.setPackage(BAZAAR_PACKAGE_NAME);
+            bindService(serviceIntent, bazaarServiceConn, Context.BIND_AUTO_CREATE);
+        } catch (Exception ignored) {}
+    }
+
+    private Bundle invokeBazaarGetBuyIntent(IBinder binder, String sku, String itemType, String devPayload) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(BAZAAR_BILLING_DESCRIPTOR);
+            data.writeInt(3);
+            data.writeString(getPackageName());
+            data.writeString(sku);
+            data.writeString(itemType);
+            data.writeString(devPayload != null ? devPayload : "");
+            // TRANSACTION_getBuyIntent = FIRST_CALL_TRANSACTION + 2 = 3
+            boolean ok = binder.transact(3, data, reply, 0);
+            if (!ok) return null;
+            reply.readException();
+            if (reply.readInt() != 0) {
+                return Bundle.CREATOR.createFromParcel(reply);
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    private void notifyWebViewBazaarSuccess(final String sku, final String purchaseToken) {
+        runOnUiThread(() -> {
+            try {
+                if (this.bridge != null && this.bridge.getWebView() != null) {
+                    String safeSku = sku != null ? sku.replace("'", "") : "";
+                    String safeTok = purchaseToken != null ? purchaseToken.replace("'", "") : "";
+                    String js = "window.onBazaarPurchaseSuccess && window.onBazaarPurchaseSuccess('" + safeSku + "', '" + safeTok + "');";
+                    this.bridge.getWebView().evaluateJavascript(js, null);
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void notifyWebViewBazaarFailed(final String reason) {
+        runOnUiThread(() -> {
+            try {
+                if (this.bridge != null && this.bridge.getWebView() != null) {
+                    String safeReason = reason != null ? reason.replace("'", "") : "CANCELED";
+                    String js = "window.onBazaarPurchaseFailed && window.onBazaarPurchaseFailed('" + safeReason + "');";
+                    this.bridge.getWebView().evaluateJavascript(js, null);
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void launchBazaarPurchaseFlow(final String productId) {
+        final String cleanSku = (productId != null && !productId.trim().isEmpty())
+            ? productId.trim()
+            : "vip_1_month";
+        pendingBazaarSku = cleanSku;
+
+        runOnUiThread(() -> {
+            try {
+                if (bazaarBillingBinder == null) {
+                    bindCafeBazaarBillingService();
+                }
+
+                IBinder binder = bazaarBillingBinder;
+                if (binder != null && binder.isBinderAlive()) {
+                    Bundle buyBundle = invokeBazaarGetBuyIntent(binder, cleanSku, "inapp", "onedl_" + cleanSku);
+                    PendingIntent pendingIntent = buyBundle != null ? buyBundle.getParcelable("BUY_INTENT") : null;
+                    if (pendingIntent == null) {
+                        buyBundle = invokeBazaarGetBuyIntent(binder, cleanSku, "subs", "onedl_" + cleanSku);
+                        pendingIntent = buyBundle != null ? buyBundle.getParcelable("BUY_INTENT") : null;
+                    }
+                    if (pendingIntent != null) {
+                        startIntentSenderForResult(
+                            pendingIntent.getIntentSender(),
+                            BAZAAR_PURCHASE_REQUEST_CODE,
+                            new Intent(),
+                            0,
+                            0,
+                            0
+                        );
+                        return;
+                    }
+                }
+
+                // If service just bound, wait 450ms on background thread and retry getBuyIntent once
+                proxyExecutor.execute(() -> {
+                    try {
+                        Thread.sleep(450);
+                    } catch (InterruptedException ignored) {}
+                    runOnUiThread(() -> {
+                        try {
+                            IBinder delayedBinder = bazaarBillingBinder;
+                            if (delayedBinder != null && delayedBinder.isBinderAlive()) {
+                                Bundle buyBundle = invokeBazaarGetBuyIntent(delayedBinder, cleanSku, "inapp", "onedl_" + cleanSku);
+                                PendingIntent pendingIntent = buyBundle != null ? buyBundle.getParcelable("BUY_INTENT") : null;
+                                if (pendingIntent == null) {
+                                    buyBundle = invokeBazaarGetBuyIntent(delayedBinder, cleanSku, "subs", "onedl_" + cleanSku);
+                                    pendingIntent = buyBundle != null ? buyBundle.getParcelable("BUY_INTENT") : null;
+                                }
+                                if (pendingIntent != null) {
+                                    startIntentSenderForResult(
+                                        pendingIntent.getIntentSender(),
+                                        BAZAAR_PURCHASE_REQUEST_CODE,
+                                        new Intent(),
+                                        0,
+                                        0,
+                                        0
+                                    );
+                                    return;
+                                }
+                            }
+
+                            // Direct CafeBazaar Payment Intent fallback if IInAppBillingService returned SKU not yet active or service unavailable
+                            Intent bazaarPayIntent = new Intent("ir.cafebazaar.pardakht.PAYMENT");
+                            bazaarPayIntent.setPackage(BAZAAR_PACKAGE_NAME);
+                            bazaarPayIntent.putExtra("PACKAGE_NAME", getPackageName());
+                            bazaarPayIntent.putExtra("SKU", cleanSku);
+                            bazaarPayIntent.putExtra("DEV_PAYLOAD", "onedl_" + cleanSku);
+                            try {
+                                startActivityForResult(bazaarPayIntent, BAZAAR_PURCHASE_REQUEST_CODE);
+                                return;
+                            } catch (Exception ignored) {}
+
+                            Intent bazaarDetails = new Intent(Intent.ACTION_VIEW, Uri.parse("bazaar://details?id=" + getPackageName()));
+                            bazaarDetails.setPackage(BAZAAR_PACKAGE_NAME);
+                            try {
+                                startActivity(bazaarDetails);
+                                Toast.makeText(
+                                    MainActivity.this,
+                                    "در حال اتصال به درگاه پرداخت کافه‌بازار...",
+                                    Toast.LENGTH_LONG
+                                ).show();
+                                notifyWebViewBazaarFailed("BAZAAR_OPENED");
+                            } catch (Exception notInstalled) {
+                                Toast.makeText(
+                                    MainActivity.this,
+                                    "لطفاً ابتدا برنامه کافه‌بازار را روی گوشی نصب و وارد حساب کاربری خود شوید.",
+                                    Toast.LENGTH_LONG
+                                ).show();
+                                notifyWebViewBazaarFailed("BAZAAR_NOT_INSTALLED");
+                            }
+                        } catch (Exception e) {
+                            notifyWebViewBazaarFailed(e.getMessage());
+                        }
+                    });
+                });
+            } catch (Exception e) {
+                notifyWebViewBazaarFailed(e.getMessage());
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == BAZAAR_PURCHASE_REQUEST_CODE) {
+            try {
+                int responseCode = data != null ? data.getIntExtra("RESPONSE_CODE", 0) : -1;
+                String purchaseData = data != null ? data.getStringExtra("INAPP_PURCHASE_DATA") : null;
+                if (resultCode == RESULT_OK && responseCode == 0) {
+                    String sku = pendingBazaarSku;
+                    String token = "bazaar_verified_" + System.currentTimeMillis();
+                    if (purchaseData != null && !purchaseData.isEmpty()) {
+                        try {
+                            JSONObject json = new JSONObject(purchaseData);
+                            sku = json.optString("productId", sku);
+                            token = json.optString("purchaseToken", token);
+                        } catch (Exception ignored) {}
+                    }
+                    notifyWebViewBazaarSuccess(sku, token);
+                } else {
+                    notifyWebViewBazaarFailed("USER_CANCELED");
+                }
+            } catch (Exception e) {
+                notifyWebViewBazaarFailed("ERROR");
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     @Override
@@ -302,7 +528,7 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
-        long waitTarget = requestedEnd > start ? (requestedEnd + 1) : (start + 262144L);
+        long waitTarget = requestedEnd >= start ? (requestedEnd + 1) : (start + 262144L);
         long sliceDeadline = System.currentTimeMillis() + 35000L;
         synchronized (entry.lock) {
             while (!entry.done && !entry.error && entry.writtenBytes < waitTarget && System.currentTimeMillis() < sliceDeadline) {
@@ -310,9 +536,21 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
-        long knownTotal = entry.done ? entry.writtenBytes : (entry.totalSize > entry.writtenBytes ? entry.totalSize : entry.writtenBytes + 2097152L);
-        long actualEnd = (requestedEnd >= start && requestedEnd < knownTotal) ? requestedEnd : (knownTotal - 1);
-        long contentLen = Math.max(0L, actualEnd - start + 1L);
+        if (entry.done && start >= entry.writtenBytes) {
+            String eofResp =
+                "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Expose-Headers: Content-Range, Content-Length\r\n" +
+                "Content-Range: bytes */" + entry.writtenBytes + "\r\n" +
+                "Content-Length: 0\r\n" +
+                "Connection: close\r\n\r\n";
+            clientOut.write(eofResp.getBytes(StandardCharsets.UTF_8));
+            clientOut.flush();
+            return;
+        }
+
+        boolean hasExactTotal = entry.done || entry.totalSize > entry.writtenBytes;
+        long exactTotal = entry.done ? entry.writtenBytes : (entry.totalSize > entry.writtenBytes ? entry.totalSize : 0L);
 
         StringBuilder h = new StringBuilder();
         h.append("HTTP/1.1 ").append(isRange ? "206 Partial Content" : "200 OK").append("\r\n");
@@ -323,12 +561,27 @@ public class MainActivity extends BridgeActivity {
         h.append("Accept-Ranges: bytes\r\n");
         h.append("Cache-Control: no-store, no-transform\r\n");
         h.append("Content-Type: ").append(entry.contentType).append("\r\n");
-        if (contentLen > 0) {
-            h.append("Content-Length: ").append(contentLen).append("\r\n");
+
+        if (isRange) {
+            if (requestedEnd >= start) {
+                long actualEnd = Math.min(requestedEnd, entry.writtenBytes - 1L);
+                long contentLen = Math.max(0L, actualEnd - start + 1L);
+                String totalStr = hasExactTotal ? String.valueOf(exactTotal) : "*";
+                h.append("Content-Length: ").append(contentLen).append("\r\n");
+                h.append("Content-Range: bytes ").append(start).append("-").append(actualEnd).append("/").append(totalStr).append("\r\n");
+            } else if (hasExactTotal && exactTotal > start) {
+                long actualEnd = exactTotal - 1L;
+                long contentLen = actualEnd - start + 1L;
+                h.append("Content-Length: ").append(contentLen).append("\r\n");
+                h.append("Content-Range: bytes ").append(start).append("-").append(actualEnd).append("/").append(exactTotal).append("\r\n");
+            }
+        } else {
+            // Unbounded 200 OK stream: only send Content-Length when exact total is known so long chunked streams are never cut off at 2MB!
+            if (hasExactTotal && exactTotal > 0) {
+                h.append("Content-Length: ").append(exactTotal).append("\r\n");
+            }
         }
-        if (isRange && knownTotal > 0) {
-            h.append("Content-Range: bytes ").append(start).append("-").append(actualEnd).append("/").append(knownTotal).append("\r\n");
-        }
+
         h.append("Connection: close\r\n\r\n");
         clientOut.write(h.toString().getBytes(StandardCharsets.UTF_8));
         clientOut.flush();
@@ -451,12 +704,21 @@ public class MainActivity extends BridgeActivity {
                 effectiveRange = "bytes=" + effectiveRange;
             }
 
-            // If targetUrl is a single-use SaveVideo file/audio stream, spool it to cacheDir once and serve with full Range support!
+            // If targetUrl is a single-use SaveVideo file/audio stream or chunked fastsaver.io stream, spool it to cacheDir once and serve with full Range support!
             Matcher svMatcher = SAVEVIDEO_TASK_PATTERN.matcher(targetUrl);
             if (svMatcher.find()) {
                 boolean isSvAudio = "audio".equalsIgnoreCase(svMatcher.group(1));
                 String svTaskId = svMatcher.group(2);
                 NativeSpoolEntry spoolEntry = ensureNativeSaveVideoSpool(svTaskId, targetUrl, isSvAudio);
+                serveNativeSpooledEntry(spoolEntry, method, effectiveRange, clientOut);
+                return;
+            }
+            Matcher fsMatcher = FASTSAVER_DL_PATTERN.matcher(targetUrl);
+            if (fsMatcher.find()) {
+                String qPart = fsMatcher.group(1);
+                boolean isFsAudio = qPart != null && (qPart.contains("format=mp3") || qPart.contains("format=m4a"));
+                String fsTaskId = "fs_" + Math.abs(targetUrl.hashCode()) + "_" + targetUrl.length();
+                NativeSpoolEntry spoolEntry = ensureNativeSaveVideoSpool(fsTaskId, targetUrl, isFsAudio);
                 serveNativeSpooledEntry(spoolEntry, method, effectiveRange, clientOut);
                 return;
             }
@@ -561,12 +823,30 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    public class AndroidBazaarBridge {
+
+        @JavascriptInterface
+        public void startPurchase(final String productId) {
+            launchBazaarPurchaseFlow(productId);
+        }
+
+        @JavascriptInterface
+        public void purchase(final String productId) {
+            launchBazaarPurchaseFlow(productId);
+        }
+    }
+
     public class OneDownloadNativeBridge {
 
         @JavascriptInterface
         public String getLocalProxyUrl() {
             startLocalStreamProxyIfNeeded();
             return localProxyPort > 0 ? "http://127.0.0.1:" + localProxyPort : "";
+        }
+
+        @JavascriptInterface
+        public void startBazaarPurchase(final String productId) {
+            launchBazaarPurchaseFlow(productId);
         }
 
         @JavascriptInterface
@@ -600,7 +880,7 @@ public class MainActivity extends BridgeActivity {
             try {
                 final String safeMessage = (referralMessage != null && !referralMessage.isEmpty())
                     ? referralMessage
-                    : "دانلود از اینستاگرام (وان دانلود)";
+                    : "وان دانلود (مدیریت دانلود و پلیر)";
 
                 runOnUiThread(() -> {
                     try {
@@ -611,7 +891,7 @@ public class MainActivity extends BridgeActivity {
 
                         Intent shareIntent = new Intent(Intent.ACTION_SEND);
                         shareIntent.setType("text/plain");
-                        shareIntent.putExtra(Intent.EXTRA_SUBJECT, "دانلود از اینستاگرام (وان دانلود)");
+                        shareIntent.putExtra(Intent.EXTRA_SUBJECT, "وان دانلود (مدیریت دانلود و پلیر)");
                         shareIntent.putExtra(Intent.EXTRA_TEXT, safeMessage);
 
                         if (targetPackage != null && !targetPackage.isEmpty()) {

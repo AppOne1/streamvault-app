@@ -31,40 +31,11 @@ const SUPPORT_CHANNELS: ChannelItem[] = [
   {
     id: 'eitaa',
     labelFa: 'کانال و پشتیبانی ایتا (Eitaa)',
-    labelAr: 'إيتا (Eitaa)',
-    labelEn: 'Eitaa',
+    labelAr: 'الدعم عبر إيتا (Eitaa)',
+    labelEn: 'Eitaa Support',
     handle: '@alavi_2025',
     href: 'https://eitaa.com/alavi_2025',
     badgeColor: 'bg-orange-500/20 text-orange-400 border-orange-500/40',
-    persianOnly: true
-  },
-  {
-    id: 'rubika',
-    labelFa: 'پشتیبانی روبیکا (Rubika)',
-    labelAr: 'روبيكا (Rubika)',
-    labelEn: 'Rubika',
-    handle: '@alavi_by',
-    href: 'https://rubika.ir/alavi_by',
-    badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
-    persianOnly: true
-  },
-  {
-    id: 'telegram',
-    labelFa: 'پشتیبانی تلگرام (Telegram)',
-    labelAr: 'الدعم عبر تيليجرام (Telegram)',
-    labelEn: 'Telegram Support',
-    handle: '@shalavinia',
-    href: 'https://t.me/shalavinia',
-    badgeColor: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
-    persianOnly: false
-  },
-  {
-    id: 'whatsapp',
-    labelFa: 'پشتیبانی واتساپ (WhatsApp)',
-    labelAr: 'الدعم عبر واتساب (WhatsApp)',
-    labelEn: 'WhatsApp Support',
-    handle: '@alavipoco',
-    badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
     persianOnly: false
   },
   {
@@ -81,19 +52,14 @@ const SUPPORT_CHANNELS: ChannelItem[] = [
 
 export const SupportChannelsBox: React.FC<SupportChannelsBoxProps> = ({
   language,
-  isTomanAccount = false,
   darkVariant = true
 }) => {
   const isFa = language === 'fa';
   const isAr = language === 'ar';
-  // Show Eitaa & Rubika for Persian language OR Iranian/Toman account; hide them completely for non-Persian international users
-  const showIranianPlatforms = isFa || isTomanAccount;
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const visibleChannels = SUPPORT_CHANNELS.filter((ch) =>
-    ch.persianOnly ? showIranianPlatforms : true
-  );
+  const visibleChannels = SUPPORT_CHANNELS;
 
   const handleCopy = async (id: string, value: string) => {
     try {

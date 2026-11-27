@@ -483,10 +483,10 @@ export default function App() {
           ? 'هذا الرابط غير مدعوم'
           : 'This link is not supported',
         message: isFa
-          ? 'لطفاً لینک معتبر پست، ریلز، استوری یا رسانه اینستاگرام وارد نمایید.'
+          ? 'لطفاً یک لینک معتبر ویدیو، کلیپ یا فایل صوتی وارد نمایید.'
           : isAr
-          ? 'يرجى إدخال رابط فيديو أو موسيقى صالح من إنستغرام.'
-          : 'Please enter a valid Instagram Post, Reels, Story, or media link.'
+          ? 'يرجى إدخال رابط فيديو أو ملف صوتي صالح.'
+          : 'Please enter a valid video, clip, or audio media link.'
       });
       setTimeout(() => setToastNotice(null), 4500);
       return;
@@ -904,17 +904,17 @@ export default function App() {
           <div className="space-y-1.5">
             <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white text-3d">
               {isFa
-                ? 'دانلود از اینستاگرام (وان دانلود)'
+                ? 'وان دانلود (مدیریت دانلود و پلیر)'
                 : isAr
-                ? 'تحميل من إنستغرام (وان داونلود)'
-                : 'Instagram Downloader (OneDownload)'}
+                ? 'وان داونلود (مدير التحميل والمشغل)'
+                : 'OneDownload (Media Manager & Player)'}
             </h1>
             <p className="text-xs sm:text-sm font-extrabold text-indigo-300">
               {isFa
-                ? 'دانلود سریع پست، ریلز، استوری و صوت با کیفیت اصلی'
+                ? 'دانلود سریع ویدیو، کلیپ و فایل صوتی با کیفیت اصلی'
                 : isAr
-                ? 'تحميل سريع للمنشورات، ريلز، ستوري والصوتيات بجودة أصلية'
-                : 'Fast Instagram Post, Reels, Story & Audio Downloader'}
+                ? 'تحميل سريع للفيديوهات والمقاطع والصوتيات بجودة أصلية'
+                : 'Fast HD Video, Clip & Audio Download Manager'}
             </p>
           </div>
           <div className="w-44 h-1.5 rounded-full bg-slate-800 overflow-hidden border border-slate-700">

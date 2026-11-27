@@ -372,7 +372,10 @@ function ensureSaveVideoSpooling(
     try {
       fd = fs.openSync(tmpFilePath, 'w');
       const endpointType = isAudio ? 'audio' : 'file';
-      const primaryUrl = `${SAVEVIDEO_BASE}/api/${endpointType}/${taskId}?t=${encodeURIComponent(token)}`;
+      const isDirectTokenUrl = token.startsWith('http://') || token.startsWith('https://');
+      const primaryUrl = isDirectTokenUrl
+        ? token
+        : `${SAVEVIDEO_BASE}/api/${endpointType}/${taskId}?t=${encodeURIComponent(token)}`;
       const headers: Record<string, string> = {
         Referer: `${SAVEVIDEO_BASE}/`,
         'User-Agent': DESKTOP_CHROME_UA
@@ -404,9 +407,13 @@ function ensureSaveVideoSpooling(
           );
           if (fresh && fresh.taskId) {
             svDiskFileCache.set(fresh.taskId, entry);
-            const freshUrl = `${SAVEVIDEO_BASE}/api/${endpointType}/${fresh.taskId}?t=${encodeURIComponent(
-              fresh.fileToken || ''
-            )}`;
+            const freshToken = fresh.fileToken || '';
+            const freshUrl =
+              freshToken.startsWith('http://') || freshToken.startsWith('https://')
+                ? freshToken
+                : `${SAVEVIDEO_BASE}/api/${endpointType}/${fresh.taskId}?t=${encodeURIComponent(
+                    freshToken
+                  )}`;
             remoteRes = await fetch(freshUrl, {
               method: 'GET',
               headers,
@@ -535,8 +542,9 @@ async function resolveViaSaveVideoBackend(
       : [reqHeightNum];
 
   for (const candidateHeight of heightCandidates) {
+    const effectiveStartHeight = isYt && audio ? 360 : candidateHeight;
     const startBody = useHeightAwareEndpoint
-      ? { url: targetUrl, height: candidateHeight, audio: !!audio }
+      ? { url: targetUrl, height: effectiveStartHeight, audio: isYt ? false : !!audio }
       : { url: targetUrl };
 
     try {
@@ -552,6 +560,61 @@ async function resolveViaSaveVideoBackend(
 
       if (!dlRes.ok) continue;
       const startData = await dlRes.json();
+
+      // Immediate direct_url response format from SaveVideo (e.g. fastsaver.io/dl or fbcdn.net)
+      if (typeof startData?.direct_url === 'string' && startData.direct_url.startsWith('http')) {
+        const directTokenUrl = startData.direct_url.trim();
+        const ext = audio ? 'mp3' : startData.ext || 'mp4';
+        const title = startData.title || 'Media Video';
+        const rawSize = Number(startData.file_size || startData.filesize || 0);
+        const validSize = rawSize > 200000 ? rawSize : 0;
+        const syntheticTaskId =
+          'sv_dir_' +
+          Buffer.from(`${targetUrl}::${candidateHeight}::${audio ? 'a' : 'v'}`)
+            .toString('base64url')
+            .replace(/[^A-Za-z0-9_-]/g, '')
+            .slice(-24);
+
+        taskSourceUrlMap.set(syntheticTaskId, { url: targetUrl, height: candidateHeight, audio });
+
+        const directVideoUrl = `/api/media/file/${syntheticTaskId}?t=${encodeURIComponent(
+          directTokenUrl
+        )}&ext=${ext}&quality=${candidateHeight}&title=${encodeURIComponent(
+          title
+        )}&sourceUrl=${encodeURIComponent(targetUrl)}`;
+        const directAudioUrl = `/api/media/audio/${syntheticTaskId}?t=${encodeURIComponent(
+          directTokenUrl
+        )}&quality=${candidateHeight}&sourceUrl=${encodeURIComponent(targetUrl)}`;
+
+        const result: CachedSaveVideoResult = {
+          taskId: syntheticTaskId,
+          fileToken: directTokenUrl,
+          title,
+          fileSize: validSize,
+          ext,
+          fileType: audio ? 'audio' : 'video',
+          directVideoUrl,
+          directAudioUrl,
+          createdAt: Date.now()
+        };
+        const exactCandidateKey = `${targetUrl}::${candidateHeight}::${audio ? 'a' : 'v'}`;
+        saveVideoResultCache.set(exactCandidateKey, result);
+        if (candidateHeight === reqHeightNum) {
+          saveVideoResultCache.set(cleanKey, result);
+        }
+        if (autoSpool) {
+          ensureSaveVideoSpooling(
+            syntheticTaskId,
+            directTokenUrl,
+            ext,
+            !!audio,
+            { url: targetUrl, height: candidateHeight, audio: !!audio },
+            validSize
+          );
+        }
+        return result;
+      }
+
       const taskId = startData?.task_id;
       if (!taskId) continue;
 
@@ -573,7 +636,10 @@ async function resolveViaSaveVideoBackend(
           if (!audio && fileSize > 0 && fileSize < 200 * 1024) {
             break;
           }
-          const fileToken = stData.file_token || '';
+          const fileToken =
+            typeof stData.direct_url === 'string' && stData.direct_url.startsWith('http')
+              ? stData.direct_url
+              : stData.file_token || '';
           const ext = stData.ext || 'mp4';
           const title = stData.title || '';
           const validSize = fileSize > 200000 ? fileSize : 8400000;
@@ -2118,13 +2184,79 @@ async function startServer() {
               },
               body: JSON.stringify({
                 url: candidateYtUrl,
-                height: reqHeight,
-                audio: !!audio
+                height: audio ? 360 : reqHeight,
+                audio: false
               })
             });
 
             if (startRes.ok) {
               const startData = await startRes.json();
+
+              if (
+                typeof startData?.direct_url === 'string' &&
+                startData.direct_url.startsWith('http')
+              ) {
+                const directTokenUrl = startData.direct_url.trim();
+                const ext = audio ? 'mp3' : startData.ext || 'mp4';
+                const title = startData.title || 'YouTube Video';
+                const rawSize = Number(startData.file_size || startData.filesize || 0);
+                const validSize = rawSize > 200000 ? rawSize : 0;
+                const syntheticTaskId =
+                  'sv_yt_' +
+                  Buffer.from(exactKey)
+                    .toString('base64url')
+                    .replace(/[^A-Za-z0-9_-]/g, '')
+                    .slice(-24);
+
+                taskSourceUrlMap.set(syntheticTaskId, {
+                  url: canonicalYtUrl,
+                  height: reqHeight,
+                  audio: !!audio
+                });
+
+                const directVideoUrl = `/api/media/file/${encodeURIComponent(
+                  syntheticTaskId
+                )}?t=${encodeURIComponent(
+                  directTokenUrl
+                )}&ext=${ext}&quality=${reqHeight}&title=${encodeURIComponent(
+                  title
+                )}&sourceUrl=${encodeURIComponent(canonicalYtUrl)}`;
+                const directAudioUrl = `/api/media/audio/${encodeURIComponent(
+                  syntheticTaskId
+                )}?t=${encodeURIComponent(
+                  directTokenUrl
+                )}&quality=${reqHeight}&sourceUrl=${encodeURIComponent(canonicalYtUrl)}`;
+
+                const resolvedObj: CachedSaveVideoResult = {
+                  taskId: syntheticTaskId,
+                  fileToken: directTokenUrl,
+                  title,
+                  fileSize: validSize,
+                  ext,
+                  fileType: audio ? 'audio' : 'video',
+                  directVideoUrl,
+                  directAudioUrl,
+                  createdAt: Date.now()
+                };
+                saveVideoResultCache.set(exactKey, resolvedObj);
+                ensureSaveVideoSpooling(
+                  syntheticTaskId,
+                  directTokenUrl,
+                  ext,
+                  !!audio,
+                  { url: canonicalYtUrl, height: reqHeight, audio: !!audio },
+                  validSize
+                );
+                return res.json({
+                  status: 'done',
+                  task_id: syntheticTaskId,
+                  file_token: directTokenUrl,
+                  direct_url: audio ? resolvedObj.directAudioUrl : resolvedObj.directVideoUrl,
+                  title: resolvedObj.title,
+                  file_size: resolvedObj.fileSize
+                });
+              }
+
               const taskId = startData?.task_id;
               if (taskId) {
                 taskSourceUrlMap.set(taskId, {
@@ -2151,7 +2283,11 @@ async function startServer() {
                         taskErrored = true;
                         break;
                       }
-                      const fileToken = stData.file_token || '';
+                      const fileToken =
+                        typeof stData.direct_url === 'string' &&
+                        stData.direct_url.startsWith('http')
+                          ? stData.direct_url
+                          : stData.file_token || '';
                       const ext = stData.ext || 'mp4';
                       const title = stData.title || 'YouTube Video';
                       const validSize = fileSize > 200000 ? fileSize : 8400000;
@@ -2330,6 +2466,47 @@ async function startServer() {
       });
 
       const data = await dlRes.json();
+      if (typeof data?.direct_url === 'string' && data.direct_url.startsWith('http')) {
+        const directTokenUrl = data.direct_url.trim();
+        const reqH = Number(height) || 720;
+        const ext = audio ? 'mp3' : data.ext || 'mp4';
+        const title = data.title || 'Media Video';
+        const syntheticTaskId =
+          'sv_dl_' +
+          Buffer.from(`${url}::${reqH}::${audio ? 'a' : 'v'}`)
+            .toString('base64url')
+            .replace(/[^A-Za-z0-9_-]/g, '')
+            .slice(-24);
+        taskSourceUrlMap.set(syntheticTaskId, { url, height: reqH, audio: !!audio });
+        const directVideoUrl = `/api/media/file/${encodeURIComponent(
+          syntheticTaskId
+        )}?t=${encodeURIComponent(
+          directTokenUrl
+        )}&ext=${ext}&quality=${reqH}&title=${encodeURIComponent(
+          title
+        )}&sourceUrl=${encodeURIComponent(url)}`;
+        const directAudioUrl = `/api/media/audio/${encodeURIComponent(
+          syntheticTaskId
+        )}?t=${encodeURIComponent(
+          directTokenUrl
+        )}&quality=${reqH}&sourceUrl=${encodeURIComponent(url)}`;
+        ensureSaveVideoSpooling(
+          syntheticTaskId,
+          directTokenUrl,
+          ext,
+          !!audio,
+          { url, height: reqH, audio: !!audio },
+          Number(data.file_size || data.filesize || 0)
+        );
+        return res.json({
+          status: 'done',
+          task_id: syntheticTaskId,
+          file_token: directTokenUrl,
+          direct_url: audio ? directAudioUrl : directVideoUrl,
+          title,
+          file_size: Number(data.file_size || data.filesize || 0)
+        });
+      }
       if (data?.task_id) {
         taskSourceUrlMap.set(data.task_id, { url, height: height || 720, audio: !!audio });
       }
@@ -2385,7 +2562,10 @@ async function startServer() {
           }
         }
 
-        const fileToken = data.file_token || '';
+        const fileToken =
+          typeof data.direct_url === 'string' && data.direct_url.startsWith('http')
+            ? data.direct_url
+            : data.file_token || '';
         const ext = data.ext || 'mp4';
         const srcUrl = mappedInfo?.url || '';
         const reqH = mappedInfo?.height || 720;
@@ -2549,16 +2729,22 @@ async function startServer() {
       }
 
       const actualEnd = Math.min(requestedEnd, currentWritten - 1);
-      const total = entry.done
-        ? currentWritten
+      const hasKnownTotal = entry.done || entry.totalSize >= currentWritten;
+      const totalHeaderVal = entry.done
+        ? String(currentWritten)
         : entry.totalSize >= currentWritten
-        ? entry.totalSize
-        : currentWritten + 2 * 1024 * 1024;
+        ? String(entry.totalSize)
+        : '*';
       const chunkLen = Math.max(0, actualEnd - start + 1);
 
       res.status(req.method === 'HEAD' ? 200 : 206);
-      res.setHeader('Content-Range', `bytes ${start}-${actualEnd}/${total}`);
-      res.setHeader('Content-Length', String(req.method === 'HEAD' ? total : chunkLen));
+      res.setHeader('Content-Range', `bytes ${start}-${actualEnd}/${totalHeaderVal}`);
+      if (req.method !== 'HEAD' || hasKnownTotal) {
+        res.setHeader(
+          'Content-Length',
+          String(req.method === 'HEAD' ? (entry.done ? currentWritten : entry.totalSize) : chunkLen)
+        );
+      }
       if (req.method === 'HEAD') {
         res.end();
         return true;
@@ -2750,12 +2936,19 @@ async function startServer() {
         (req.headers.range as string) ||
         (queryRange ? (queryRange.startsWith('bytes=') ? queryRange : `bytes=${queryRange}`) : undefined);
 
-      // If proxy-stream was called with a single-use SaveVideo URL, route through the /tmp spooler!
+      // If proxy-stream was called with a single-use SaveVideo URL or chunked fastsaver.io stream, route through the /tmp spooler!
       const svMatch = activeTargetUrl.match(/savevideo\.uz\/api\/(file|audio)\/([A-Za-z0-9_-]+)\?(?:.*&)?(?:t|token)=([^&]*)/i);
-      if (svMatch) {
-        const svIsAudio = svMatch[1].toLowerCase() === 'audio';
-        const svTaskId = svMatch[2];
-        const svToken = decodeURIComponent(svMatch[3] || '');
+      const fsMatch = !svMatch ? activeTargetUrl.match(/fastsaver\.io\/dl\?([^#]+)/i) : null;
+      if (svMatch || fsMatch) {
+        const svIsAudio = svMatch ? svMatch[1].toLowerCase() === 'audio' : ext === 'mp3';
+        const svTaskId = svMatch
+          ? svMatch[2]
+          : 'sv_fs_' +
+            Buffer.from(activeTargetUrl)
+              .toString('base64url')
+              .replace(/[^A-Za-z0-9_-]/g, '')
+              .slice(-24);
+        const svToken = svMatch ? decodeURIComponent(svMatch[3] || '') : activeTargetUrl;
         const reqHeight = parseInt((req.query.quality as string) || '', 10) || 480;
         const spoolEntry = ensureSaveVideoSpooling(
           svTaskId,
@@ -3809,19 +4002,19 @@ async function startServer() {
       myketWebUrl: 'https://myket.ir/app/ir.appone.onedownload',
       changelogFa: [
         'افزایش چشمگیر سرعت دانلود چندبخشی موازی (IDM Style) تا ۸ رشته همزمان',
-        'ارتقای موتور استخراج مستقیم آپارات، اینستاگرام، تیک‌تاک و یوتیوب 4K',
+        'ارتقای موتور استخراج مستقیم ویدیوهای کوتاه و بلند و فایل‌های صوتی HD',
         'پشتیبانی از فعال‌سازی خودکار اشتراک VIP یک‌ماهه با دعوت ۳ نفر',
         'بهبود پخش‌کننده داخلی و مدیریت هوشمند حافظه آفلاین'
       ],
       changelogAr: [
         'زيادة سرعة التحميل المتعدد المتوازي (IDM Style) حتى ٨ مسارات متزامنة',
-        'تطوير محرك الاستخراج المباشر من يوتيوب، إنستغرام، تيك توك وأبارات بجودة 4K',
+        'تطوير محرك الاستخراج المباشر للوسائط المرئية والصوتية بجودة 4K',
         'تفعيل تلقائي لاشتراك VIP لمدة شهر عند دعوة ٣ أصدقاء',
         'تحسين المشغل الداخلي وإدارة الملفات بدون إنترنت'
       ],
       changelogEn: [
         'Boosted multi-threaded parallel chunk download speed (up to 8 concurrent streams)',
-        'Enhanced 4K direct stream extraction for YouTube, Instagram, TikTok & Aparat',
+        'Enhanced 4K direct stream extraction for short & long videos and audio files',
         'Automatic 1-Month VIP activation upon 3 successful friend referrals',
         'Improved built-in media player and offline storage stability'
       ]
@@ -3833,6 +4026,11 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/javascript');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.sendFile(path.resolve(__dirname, 'public', 'sw.js'));
+  });
+
+  // Health check endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', timestamp: Date.now() });
   });
 
   // Deliver /manifest.json directly

@@ -326,7 +326,7 @@ export const DownloadManager: React.FC<DownloadManagerProps> = ({
             dir="ltr"
             value={batchText}
             onChange={(e) => setBatchText(e.target.value)}
-            placeholder="https://www.instagram.com/reel/...\nhttps://www.instagram.com/p/..."
+            placeholder={"https://www.aparat.com/v/visdtjz\nhttps://example.com/media/video-hd.mp4"}
             className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500 input-3d"
           />
 

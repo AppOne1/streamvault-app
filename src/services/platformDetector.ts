@@ -10,17 +10,17 @@ export { extractAparatHash, isAparatUrl };
 
 export const SAMPLE_URLS: { label: string; platform: PlatformId; url: string }[] = [
   {
-    label: 'Instagram Reel HD',
-    platform: 'instagram',
-    url: 'https://www.instagram.com/reel/DWwz7U6DcVx/'
+    label: 'Aparat HD Video 1',
+    platform: 'aparat',
+    url: 'https://www.aparat.com/v/visdtjz'
   },
   {
-    label: 'Instagram Post Video',
-    platform: 'instagram',
-    url: 'https://www.instagram.com/p/DWwz7U6DcVx/'
+    label: 'Aparat HD Video 2',
+    platform: 'aparat',
+    url: 'https://www.aparat.com/v/visdtjz'
   },
   {
-    label: 'Aparat HD Video',
+    label: 'Aparat HD Video 3',
     platform: 'aparat',
     url: 'https://www.aparat.com/v/visdtjz'
   }
@@ -387,7 +387,7 @@ function deriveTitleFromUrl(url: string, platform: PlatformId): string {
     }
     if (platform === 'instagram') {
       const code = extractInstagramShortcode(url);
-      if (code) return `ویدیو اینستاگرام (${code})`;
+      if (code) return `ویدیو رسانه (${code})`;
     }
     if (platform === 'twitter') {
       const id = extractTwitterStatusId(url);
@@ -835,6 +835,24 @@ async function probeViaSaveVideoClientSide(
     timeoutMs: 10000
   });
 
+  if (startData && typeof startData.direct_url === 'string' && startData.direct_url.startsWith('http')) {
+    const rawDirectUrl = startData.direct_url;
+    const ext = startData.ext || 'mp4';
+    const fileUrl = isNative
+      ? wrapWithNativeLocalProxy(rawDirectUrl)
+      : `/api/media/proxy-stream?url=${encodeURIComponent(rawDirectUrl)}&ext=${ext}&title=${encodeURIComponent(
+          startData.title || 'video'
+        )}`;
+    return {
+      title: startData.title || (shortcode ? `Media Video (${shortcode})` : 'Social Media Video (HD)'),
+      author: 'Media Creator',
+      duration: 45,
+      thumbnail: realThumb,
+      directVideoUrl: fileUrl,
+      fileSize: typeof startData.file_size === 'number' && startData.file_size > 0 ? startData.file_size : undefined
+    };
+  }
+
   if (startData && startData.task_id) {
     for (let attempt = 0; attempt < 18; attempt++) {
       await new Promise((r) => setTimeout(r, 950));
@@ -847,22 +865,24 @@ async function probeViaSaveVideoClientSide(
       if (stData.status === 'done') {
         const token = stData.file_token || '';
         const ext = stData.ext || 'mp4';
-        const rawSvFileUrl = `https://savevideo.uz/api/file/${startData.task_id}?t=${encodeURIComponent(token)}`;
+        const rawSvFileUrl =
+          typeof stData.direct_url === 'string' && stData.direct_url.startsWith('http')
+            ? stData.direct_url
+            : `https://savevideo.uz/api/file/${startData.task_id}?t=${encodeURIComponent(token)}`;
         const fileUrl = isNative
           ? wrapWithNativeLocalProxy(rawSvFileUrl)
+          : typeof stData.direct_url === 'string' && stData.direct_url.startsWith('http')
+          ? `/api/media/proxy-stream?url=${encodeURIComponent(rawSvFileUrl)}&ext=${ext}&title=${encodeURIComponent(
+              stData.title || 'video'
+            )}`
           : `/api/media/file/${startData.task_id}?t=${encodeURIComponent(token)}&ext=${ext}&title=${encodeURIComponent(
               stData.title || 'video'
             )}`;
         return {
           title:
             stData.title ||
-            (shortcode ? `Instagram Reel (${shortcode})` : 'Social Media Video (HD)'),
-          author:
-            platform === 'instagram'
-              ? 'Instagram Creator'
-              : platform === 'facebook'
-              ? 'Facebook Creator'
-              : 'Creator',
+            (shortcode ? `Media Video (${shortcode})` : 'Social Media Video (HD)'),
+          author: 'Media Creator',
           duration: 45,
           thumbnail: realThumb,
           directVideoUrl: fileUrl,

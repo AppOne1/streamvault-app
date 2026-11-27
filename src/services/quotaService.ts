@@ -2297,20 +2297,26 @@ export function purchasePlan(planOrProductId: string): {
 } {
   const productId = resolveBazaarSkuId(planOrProductId);
 
-  if (
-    typeof window !== 'undefined' &&
-    window.AndroidBazaar &&
-    typeof window.AndroidBazaar.startPurchase === 'function'
-  ) {
-    try {
-      window.AndroidBazaar.startPurchase(productId);
-      return { handledByBazaar: true, productId };
-    } catch (err: any) {
-      const errMsg = err?.message || 'خطا در برقراری ارتباط با کافه‌بازار';
-      if (typeof window.onBazaarPurchaseFailed === 'function') {
-        window.onBazaarPurchaseFailed(errMsg);
+  if (typeof window !== 'undefined') {
+    const startFn =
+      window.AndroidBazaar && typeof window.AndroidBazaar.startPurchase === 'function'
+        ? (sku: string) => window.AndroidBazaar!.startPurchase(sku)
+        : (window as any).OneDownloadNative &&
+          typeof (window as any).OneDownloadNative.startBazaarPurchase === 'function'
+        ? (sku: string) => (window as any).OneDownloadNative.startBazaarPurchase(sku)
+        : null;
+
+    if (startFn) {
+      try {
+        startFn(productId);
+        return { handledByBazaar: true, productId };
+      } catch (err: any) {
+        const errMsg = err?.message || 'خطا در برقراری ارتباط با کافه‌بازار';
+        if (typeof window.onBazaarPurchaseFailed === 'function') {
+          window.onBazaarPurchaseFailed(errMsg);
+        }
+        return { handledByBazaar: true, productId };
       }
-      return { handledByBazaar: true, productId };
     }
   }
 

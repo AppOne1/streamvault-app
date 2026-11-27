@@ -177,7 +177,7 @@ export const IOSInstallGuide: React.FC<IOSInstallGuideProps> = ({
         <path d="M4 17c0 2 2 3 4 3h8c2 0 4-1 4-3" />
       </svg>
     </div>
-    <h2>دانلود از اینستاگرام (وان دانلود)</h2>
+    <h2>وان دانلود (مدیریت دانلود و پلیر)</h2>
     <p>در حال باز کردن نرم‌افزار با بالاترین سرعت...</p>
     <a href="${appUrl}" class="btn">ورود به وان دانلود</a>
   </div>
@@ -326,7 +326,7 @@ export const IOSInstallGuide: React.FC<IOSInstallGuideProps> = ({
                 </span>
                 <span className="text-slate-500 dark:text-slate-400 text-[11px]">
                   {language === 'fa'
-                    ? 'مطمئن شوید صفحه را در کروم باز کرده‌اید (نه داخل مرورگر داخلی تلگرام، روبیکا، یا اینستاگرام).'
+                    ? 'مطمئن شوید صفحه را در مرورگر اصلی کروم باز کرده‌اید (نه داخل مرورگر داخلی پیام‌رسان‌ها).'
                     : 'Ensure you are in Google Chrome and not an in-app browser.'}
                 </span>
               </div>

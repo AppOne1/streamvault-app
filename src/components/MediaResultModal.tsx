@@ -408,7 +408,7 @@ export const MediaResultModal: React.FC<MediaResultModalProps> = ({
                     </span>
                   )}
                   <span className="px-2 py-0.5 rounded uppercase font-bold text-[10px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                    {isFa ? 'اینستاگرام (پست / ریلز / استوری)' : 'Instagram'}
+                    {isFa ? 'رسانه ویدیویی / صوتی HD' : isAr ? 'وسائط HD' : 'HD Media'}
                   </span>
                 </div>
               </div>

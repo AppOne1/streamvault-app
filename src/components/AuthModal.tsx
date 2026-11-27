@@ -857,19 +857,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <h3 className="font-black text-xs sm:text-sm text-slate-900 dark:text-white text-3d truncate">
                 {session.isLoggedIn
                   ? isFa
-                    ? 'پروفایل شخصی من • دانلود از اینستاگرام (وان دانلود)'
+                    ? 'پروفایل شخصی من • وان دانلود'
                     : isAr
                     ? 'ملفي الشخصي • وان داونلود'
                     : 'My Personal Profile'
                   : guestMode === 'register'
                   ? isFa
-                    ? 'دانلود از اینستاگرام (وان دانلود)'
+                    ? 'وان دانلود (مدیریت دانلود و پلیر)'
                     : isAr
-                    ? 'تحميل من إنستغرام (وان داونلود)'
-                    : 'Instagram Downloader (OneDownload)'
+                    ? 'وان داونلود (مدير التحميل والمشغل)'
+                    : 'OneDownload (Media Manager & Player)'
                   : guestMode === 'login'
                   ? isFa
-                    ? 'ورود • دانلود از اینستاگرام (وان دانلود)'
+                    ? 'ورود • وان دانلود'
                     : isAr
                     ? 'تسجيل الدخول • وان داونلود'
                     : 'Sign In • OneDownload'

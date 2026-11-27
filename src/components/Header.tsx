@@ -86,16 +86,16 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="min-w-0 flex-1 overflow-hidden">
             <div className="flex items-center min-w-0 overflow-hidden">
               <span className="block font-black text-xs xs:text-sm sm:text-lg tracking-tight text-slate-900 dark:text-white drop-shadow-sm text-3d truncate max-w-full">
-                {isFa ? 'دانلود از اینستاگرام (وان دانلود)' : isAr ? 'تحميل من إنستغرام (وان داونلود)' : 'Instagram Downloader (OneDownload)'}
+                {isFa ? 'وان دانلود (مدیریت دانلود و پلیر)' : isAr ? 'وان داونلود (مدير التحميل والمشغل)' : 'OneDownload (Media Manager & Player)'}
               </span>
             </div>
             {/* Single Subtitle Kept Below Header */}
             <p className="block text-[9px] xs:text-[10px] sm:text-xs text-indigo-600 dark:text-indigo-300 truncate font-extrabold max-w-full mt-0.5">
               {isFa
-                ? 'دانلود سریع پست، ریلز، استوری و صوت با کیفیت اصلی'
+                ? 'دانلود سریع ویدیو، کلیپ و فایل صوتی با کیفیت اصلی'
                 : isAr
-                ? 'تحميل سريع للمنشورات، ريلز، ستوري والصوتيات بجودة أصلية'
-                : 'Fast Post, Reels, Story & Audio Downloader'}
+                ? 'تحميل سريع للفيديوهات والمقاطع والصوتيات بجودة أصلية'
+                : 'Fast Video, Clip & Audio Download Manager'}
             </p>
           </div>
         </div>

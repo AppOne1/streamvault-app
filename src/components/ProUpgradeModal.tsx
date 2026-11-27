@@ -356,21 +356,20 @@ export const ProUpgradeModal: React.FC<ProUpgradeModalProps> = ({
         setFeedback({
           type: 'info',
           text: isFa
-            ? 'در حال اتصال به درگاه پرداخت درون‌برنامه‌ای کافه‌بازار...'
+            ? 'در حال باز کردن درگاه پرداخت درون‌برنامه‌ای کافه‌بازار...'
             : isAr
             ? 'جاري الاتصال ببوابة الدفع داخل التطبيق...'
-            : 'Connecting to CafeBazaar In-App Billing...'
+            : 'Opening CafeBazaar In-App Billing...'
         });
       } else {
         setFeedback({
           type: 'info',
           text: isFa
-            ? 'برای تهیه اشتراک روی مرورگر، لطفاً شناسه سخت‌افزاری خود را برای پشتیبانی ارسال نمایید یا از نسخه اندرویدی کافه‌بازار استفاده کنید.'
+            ? 'درگاه پرداخت درون‌برنامه‌ای کافه‌بازار در اپلیکیشن اندروید (APK) فعال است. در نسخه وب می‌توانید کد فعال‌سازی VIP را در کادر پایین وارد کنید.'
             : isAr
-            ? 'لشراء الاشتراك عبر المتصفح، يرجى إرسال معرف الجهاز إلى الدعم الفني بالأسفل.'
-            : 'To purchase on a browser, please send your Hardware ID to Support below.'
+            ? 'بوابة الدفع المباشر مفعلة في تطبيق أندرويد (APK). في المتصفح يمكنك إدخال كود تفعيل VIP بالأسفل.'
+            : 'CafeBazaar In-App Billing is active in the Android APK. On web browsers, you can enter a VIP Activation Code below.'
         });
-        supportBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
   };
@@ -594,10 +593,10 @@ export const ProUpgradeModal: React.FC<ProUpgradeModalProps> = ({
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   {isFa
-                    ? 'در نسخه اندروید، با زدن دکمه بالا مستقیماً به درگاه پرداخت درون‌برنامه‌ای کافه‌بازار متصل می‌شوید. همچنین در صورت اجرا روی مرورگر، می‌توانید شناسه سخت‌افزاری دستگاه خود را از طریق بخش «پشتیبانی فنی و ارتباط با ما» در پایین همین صفحه ارسال نمایید.'
+                    ? 'با زدن دکمه خرید بالا، مستقیماً وارد درگاه پرداخت درون‌برنامه‌ای کافه‌بازار می‌شوید و اشتراک VIP شما به صورت خودکار فعال می‌گردد.'
                     : isAr
-                    ? 'في نسخة أندرويد سيتم فتح بوابة الدفع مباشرة، وفي المتصفح يمكنك إرسال معرف الجهاز إلى قسم الدعم الفني بالأسفل.'
-                    : 'On Android, tapping above opens CafeBazaar In-App Billing directly. On web browsers, you can also contact Technical Support below.'}
+                    ? 'بالضغط على زر الشراء أعلاه سيتم فتح بوابة الدفع المباشر وتفعيل اشتراك VIP تلقائياً.'
+                    : 'Tapping the purchase button above directly opens CafeBazaar In-App Billing and activates your VIP subscription automatically.'}
                 </p>
               </div>
             ) : (
