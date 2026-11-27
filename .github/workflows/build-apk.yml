@@ -1,4 +1,4 @@
-name: Build OneDownload Android APK
+name: "Build OneDownload Android APK"
 
 on:
   push:
@@ -9,52 +9,51 @@ on:
 
 jobs:
   build-android-apk:
-    name: Build Signed OneDownload APK
+    name: "Build Signed OneDownload APK"
     runs-on: ubuntu-latest
 
     steps:
-      - name: 📥 Checkout Repository
+      - name: "Checkout Repository"
         uses: actions/checkout@v4
 
-      - name: 🟢 Setup Node.js 22
+      - name: "Setup Node.js 22"
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: ☕ Setup Java 21 (Temurin)
+      - name: "Setup Java 21 (Temurin)"
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: 📦 Install Node Dependencies
+      - name: "Install Node Dependencies"
         run: |
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
 
-      - name: 🔨 Build Vite Frontend (dist)
+      - name: "Build Vite Frontend (dist)"
         run: |
           npm run build
 
-      - name: 📱 Sync Capacitor Android Assets (100% Offline Bundle)
+      - name: "Sync Capacitor Android Assets"
         run: |
           if [ ! -d "android" ]; then
-            echo "Android directory not found. Adding Android platform..."
             npx cap add android
           fi
-          # Copy dist directory into android/app/src/main/assets/public
           npx cap sync android
 
-      - name: 🏗️ Build & Sign Android Release APK with Gradle (Fixed Keystore: OneDownload)
+      - name: "Build and Sign Android Release APK with Fixed OneDownload Keystore"
+        env:
+          FIXED_JKS_B64: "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"
         run: |
-          if [ ! -f "android/app/onedownload-release.jks" ]; then
-            echo "Error: Permanent keystore android/app/onedownload-release.jks is missing!"
-            exit 1
+          if [ ! -s "android/app/onedownload-release.jks" ]; then
+            echo "$FIXED_JKS_B64" | base64 --decode > android/app/onedownload-release.jks
           fi
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --stacktrace
 
-      - name: ✍️ Align & Verify Signed APK (onedownload-release.jks)
+      - name: "Align and Verify Signed APK"
         run: |
           BUILD_TOOLS_DIR=$(find $ANDROID_HOME/build-tools -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           echo "Using Android Build Tools at: $BUILD_TOOLS_DIR"
@@ -82,10 +81,10 @@ jobs:
           # Verify signature
           $BUILD_TOOLS_DIR/apksigner verify --verbose OneDownload-v2.9-release-signed.apk
 
-          echo "✅ Signed OneDownload Release APK generated with permanent OneDownload keystore!"
+          echo "Signed OneDownload Release APK generated with permanent OneDownload keystore!"
           ls -lh OneDownload-v2.9-release-signed.apk
 
-      - name: 📤 Upload Signed APK Artifact to GitHub
+      - name: "Upload Signed APK Artifact to GitHub"
         uses: actions/upload-artifact@v4
         with:
           name: OneDownload-Release-Signed-APK
