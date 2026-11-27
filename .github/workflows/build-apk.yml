@@ -44,46 +44,17 @@ jobs:
           # Copy dist directory into android/app/src/main/assets/public
           npx cap sync android
 
-      - name: 🔑 Prepare or Generate Signing Keystore
-        id: keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: 🏗️ Build & Sign Android Release APK with Gradle (Fixed Keystore: OneDownload)
         run: |
-          KEY_PASS="${KEYSTORE_PASSWORD:-onedownload123}"
-          ALIAS="${KEY_ALIAS:-onedownload}"
-          ALIAS_PASS="${KEY_PASSWORD:-onedownload123}"
-
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Using custom keystore from GitHub Secrets..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
-          else
-            echo "Generating dedicated persistent keystore for OneDownload..."
-            keytool -genkeypair \
-              -v \
-              -keystore release.keystore \
-              -alias "$ALIAS" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass "$KEY_PASS" \
-              -keypass "$ALIAS_PASS" \
-              -dname "CN=OneDownload, OU=AppOne, O=OneDownload, L=Tehran, ST=Tehran, C=IR"
+          if [ ! -f "android/app/onedownload-release.jks" ]; then
+            echo "Error: Permanent keystore android/app/onedownload-release.jks is missing!"
+            exit 1
           fi
-
-          echo "KEYSTORE_PASS=$KEY_PASS" >> $GITHUB_ENV
-          echo "KEYSTORE_ALIAS=$ALIAS" >> $GITHUB_ENV
-          echo "KEYSTORE_ALIAS_PASS=$ALIAS_PASS" >> $GITHUB_ENV
-
-      - name: 🏗️ Build Android Release APK with Gradle
-        run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --stacktrace
 
-      - name: ✍️ Sign & Align APK with apksigner
+      - name: ✍️ Align & Verify Signed APK (onedownload-release.jks)
         run: |
           BUILD_TOOLS_DIR=$(find $ANDROID_HOME/build-tools -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           echo "Using Android Build Tools at: $BUILD_TOOLS_DIR"
@@ -94,67 +65,29 @@ jobs:
             exit 1
           fi
 
-          echo "Found raw APK: $RAW_APK"
+          echo "Found release APK: $RAW_APK"
 
           # Align APK
           $BUILD_TOOLS_DIR/zipalign -v -p 4 "$RAW_APK" aligned.apk
 
-          # Sign APK with v2/v3 signature
+          # Sign APK with the permanent repository keystore (OneDownload / 12345678)
           $BUILD_TOOLS_DIR/apksigner sign \
-            --ks release.keystore \
-            --ks-key-alias "$KEYSTORE_ALIAS" \
-            --ks-pass "pass:$KEYSTORE_PASS" \
-            --key-pass "pass:$KEYSTORE_ALIAS_PASS" \
-            --out OneDownload-v2.5-release-signed.apk \
+            --ks android/app/onedownload-release.jks \
+            --ks-key-alias "OneDownload" \
+            --ks-pass "pass:12345678" \
+            --key-pass "pass:12345678" \
+            --out OneDownload-v2.9-release-signed.apk \
             aligned.apk
 
           # Verify signature
-          $BUILD_TOOLS_DIR/apksigner verify --verbose OneDownload-v2.5-release-signed.apk
+          $BUILD_TOOLS_DIR/apksigner verify --verbose OneDownload-v2.9-release-signed.apk
 
-          echo "✅ Signed OneDownload Release APK generated successfully!"
-          ls -lh OneDownload-v2.5-release-signed.apk
-
-      - name: 🔐 Prepare Keystore Backup with Info
-        run: |
-          cat << 'EOF' > keystore-info.txt
-          ==================================================
-          OneDownload Android Release Keystore Credentials
-          ==================================================
-          Keystore File: release.keystore
-          Alias: onedownload
-          Store Password: onedownload123
-          Key Password: onedownload123
-
-          How to use in GitHub Secrets for future updates:
-          1. Run this command on your computer to encode the file to Base64:
-             Linux/macOS:
-               base64 -w 0 release.keystore > keystore-base64.txt
-             Windows (PowerShell):
-               [Convert]::ToBase64String([IO.File]::ReadAllBytes("release.keystore")) | Out-File -Encoding ASCII keystore-base64.txt
-
-          2. In your GitHub repository, go to:
-             Settings -> Secrets and variables -> Actions -> New repository secret
-
-          3. Add the following secrets:
-             ANDROID_KEYSTORE_BASE64: (paste content of keystore-base64.txt)
-             ANDROID_KEYSTORE_PASSWORD: onedownload123
-             ANDROID_KEY_ALIAS: onedownload
-             ANDROID_KEY_PASSWORD: onedownload123
-          ==================================================
-          EOF
-
-      - name: 📤 Upload Keystore Artifact to GitHub
-        uses: actions/upload-artifact@v4
-        with:
-          name: OneDownload-Release-Keystore
-          path: |
-            release.keystore
-            keystore-info.txt
-          retention-days: 30
+          echo "✅ Signed OneDownload Release APK generated with permanent OneDownload keystore!"
+          ls -lh OneDownload-v2.9-release-signed.apk
 
       - name: 📤 Upload Signed APK Artifact to GitHub
         uses: actions/upload-artifact@v4
         with:
-          name: OneDownload-v2.5-Offline-APK
-          path: OneDownload-v2.5-release-signed.apk
+          name: OneDownload-Release-Signed-APK
+          path: OneDownload-v2.9-release-signed.apk
           retention-days: 30

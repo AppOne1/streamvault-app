@@ -2227,15 +2227,15 @@ export function resetUserAccountAndQuotaToGuest(): void {
  * ============================================================================
  * CAFEBAZAAR POOLAKEY IN-APP BILLING BRIDGE INTEGRATION
  * Official SKUs:
- * - 1-Month VIP (39,000 Toman): `od_vip_1m` (30 Days)
- * - 3-Month VIP (79,000 Toman): `od_vip_3m` (90 Days)
- * - 1-Year VIP  (99,000 Toman): `od_vip_1y` (365 Days)
+ * - 1-Month VIP (39,000 Toman): `vip_1m` (30 Days)
+ * - 3-Month VIP (79,000 Toman): `vip_3m` (90 Days)
+ * - 12-Month VIP (99,000 Toman): `vip_12m` (365 Days)
  * ============================================================================
  */
 export const BAZAAR_SKU_IDS = {
-  VIP_1M: 'od_vip_1m',
-  VIP_3M: 'od_vip_3m',
-  VIP_1Y: 'od_vip_1y'
+  VIP_1M: 'vip_1m',
+  VIP_3M: 'vip_3m',
+  VIP_1Y: 'vip_12m'
 } as const;
 
 export type BazaarProductId =
@@ -2278,10 +2278,21 @@ function notifyBazaarEvent(event: BazaarPurchaseEvent): void {
 
 export function resolveBazaarSkuId(planOrSku: string): BazaarProductId {
   const clean = (planOrSku || '').trim().toLowerCase();
-  if (clean === 'od_vip_1y' || clean === '12m' || clean === '1y' || clean === 'yearly') {
+  if (
+    clean === 'vip_12m' ||
+    clean === 'od_vip_1y' ||
+    clean === '12m' ||
+    clean === '1y' ||
+    clean === 'yearly'
+  ) {
     return BAZAAR_SKU_IDS.VIP_1Y;
   }
-  if (clean === 'od_vip_3m' || clean === '3m' || clean === 'quarterly') {
+  if (
+    clean === 'vip_3m' ||
+    clean === 'od_vip_3m' ||
+    clean === '3m' ||
+    clean === 'quarterly'
+  ) {
     return BAZAAR_SKU_IDS.VIP_3M;
   }
   return BAZAAR_SKU_IDS.VIP_1M;

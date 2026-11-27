@@ -306,11 +306,14 @@ export class DownloadEngine {
     }
     if (typeof navigator !== 'undefined') {
       try {
-        if ('wakeLock' in navigator && !this.activeWakeLock) {
-          this.activeWakeLock = await (navigator as any).wakeLock.request('screen');
+        const wakeLockApi = (navigator as any).wakeLock;
+        if (wakeLockApi && typeof wakeLockApi.request === 'function' && !this.activeWakeLock) {
+          this.activeWakeLock = await Promise.resolve(wakeLockApi.request('screen')).catch(
+            () => null
+          );
         }
       } catch {
-        // Ignore if WakeLock is not permitted
+        // Ignore if Screen Wake Lock is disallowed by iframe permissions policy
       }
       try {
         if ('locks' in navigator && (navigator as any).locks?.request && !this.webLockRelease) {

@@ -182,10 +182,20 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private static String normalizeBazaarSku(final String productId) {
+        if (productId == null) return "vip_1m";
+        String raw = productId.trim().toLowerCase(Locale.ROOT);
+        if (raw.equals("vip_12m") || raw.equals("od_vip_1y") || raw.equals("12m") || raw.equals("1y") || raw.equals("yearly")) {
+            return "vip_12m";
+        }
+        if (raw.equals("vip_3m") || raw.equals("od_vip_3m") || raw.equals("3m") || raw.equals("quarterly")) {
+            return "vip_3m";
+        }
+        return "vip_1m";
+    }
+
     private void launchBazaarPurchaseFlow(final String productId) {
-        final String cleanSku = (productId != null && !productId.trim().isEmpty())
-            ? productId.trim()
-            : "vip_1_month";
+        final String cleanSku = normalizeBazaarSku(productId);
         pendingBazaarSku = cleanSku;
 
         runOnUiThread(() -> {
