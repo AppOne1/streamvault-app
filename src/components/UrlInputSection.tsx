@@ -154,42 +154,60 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
     setValidationError(null);
     setPasteHintVisible(false);
 
+    const applyClipText = (rawText: string): boolean => {
+      const cleaned = rawText.trim();
+      if (!cleaned) return false;
+      const valid = applyValidUrl(cleaned);
+      if (valid) {
+        if (!isSupportedMediaUrl(valid)) {
+          setValidationError(
+            isFa
+              ? 'این لینک پشتیبانی نمی‌شود! لطفاً لینک معتبر عمومی وارد کنید.'
+              : isAr
+              ? 'هذا الرابط غير مدعوم! يرجى إدخال رابط عام صالح.'
+              : 'This link is not supported! Please enter a valid public URL.'
+          );
+          return true;
+        }
+        setPasteSuccess(true);
+        setTimeout(() => setPasteSuccess(false), 1800);
+        setUrl(valid);
+        inputRef.current?.focus();
+        return true;
+      }
+      setValidationError(
+        isFa
+          ? 'لطفاً یک لینک معتبر وارد کنید (محتوای کلیپ‌بورد لینک معتبر وب نیست).'
+          : isAr
+          ? 'يرجى إدخال رابط صحيح (النص المنسوخ ليس رابط ويب صالح).'
+          : 'Please enter a valid URL (clipboard content is not a valid web link).'
+      );
+      return true;
+    };
+
+    // 1. Native Android APK Clipboard Bridge (explicitly triggered by user tap)
+    try {
+      const nativeClip = (window as any)?.OneDownloadNative?.readClipboardText?.();
+      if (typeof nativeClip === 'string' && nativeClip.trim()) {
+        if (applyClipText(nativeClip)) return;
+      }
+    } catch {
+      // Fallback to Web Clipboard API
+    }
+
+    // 2. Standard Web Clipboard API
     if (navigator.clipboard && navigator.clipboard.readText) {
       try {
         const text = await navigator.clipboard.readText();
         if (text && text.trim()) {
-          const valid = applyValidUrl(text);
-          if (valid) {
-            if (!isSupportedMediaUrl(valid)) {
-              setValidationError(
-                isFa
-                  ? 'این پلتفرم پشتیبانی نمی‌شود!'
-                  : isAr
-                  ? 'هذه المنصة غير مدعومة!'
-                  : 'This platform is not supported!'
-              );
-              return;
-            }
-            setPasteSuccess(true);
-            setTimeout(() => setPasteSuccess(false), 1800);
-            // Strictly place URL in input box and wait for user's manual click on "تحلیل و دانلود"
-            setUrl(valid);
-          } else {
-            setValidationError(
-              isFa
-                ? 'لطفاً یک لینک معتبر وارد کنید (محتوای کلیپ‌بورد لینک معتبر وب نیست).'
-                : isAr
-                ? 'يرجى إدخال رابط صحيح (النص المنسوخ ليس رابط ويب صالح).'
-                : 'Please enter a valid URL (clipboard content is not a valid web link).'
-            );
-          }
-          return;
+          if (applyClipText(text)) return;
         }
       } catch {
-        // Fallback below
+        // Browser or iframe policy blocked programmatic clipboard read — fallback below
       }
     }
 
+    // 3. Focused input execCommand fallback
     if (inputRef.current) {
       try {
         inputRef.current.focus();
@@ -206,21 +224,10 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
       }
     }
 
-    try {
-      const lastSaved = localStorage.getItem(LAST_COPIED_URL_KEY);
-      if (lastSaved && isValidHttpUrl(lastSaved) && !url.trim()) {
-        applyValidUrl(lastSaved);
-        setPasteSuccess(true);
-        setTimeout(() => setPasteSuccess(false), 1800);
-        return;
-      }
-    } catch {
-      // ignore
-    }
-
+    // 4. Focus URL input cleanly and show clear Desktop + Mobile Paste instructions
     inputRef.current?.focus();
     setPasteHintVisible(true);
-    setTimeout(() => setPasteHintVisible(false), 6000);
+    setTimeout(() => setPasteHintVisible(false), 7000);
   };
 
   const handleClear = () => {
@@ -333,9 +340,9 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
       {/* Prominent Enlarged Input Card */}
       <div className="relative space-y-3">
         <div className="p-3.5 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border-2 border-indigo-500/70 dark:border-indigo-400/70 ring-4 ring-indigo-500/15 shadow-2xl card-3d space-y-3">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            {/* Large URL Input Box */}
-            <div className="flex items-center gap-3 flex-1 min-w-0 min-h-[60px] sm:min-h-[68px] bg-slate-50 dark:bg-slate-950 border-2 border-indigo-500/50 dark:border-indigo-500/60 focus-within:border-indigo-600 dark:focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/20 rounded-2xl px-4 py-3.5 input-3d transition-all">
+          <div className="flex flex-col items-stretch gap-3">
+            {/* Full-Width Spacious URL Input Box (Dedicated Row 1 — Zero Overlap on Desktop & Mobile) */}
+            <div className="flex items-center gap-3 w-full min-w-0 min-h-[60px] sm:min-h-[68px] bg-slate-50 dark:bg-slate-950 border-2 border-indigo-500/50 dark:border-indigo-500/60 focus-within:border-indigo-600 dark:focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/20 rounded-2xl px-3.5 sm:px-4 py-3 input-3d transition-all">
               <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-indigo-500/10 dark:bg-indigo-500/20 shrink-0 border border-indigo-500/30">
                 <PlatformIcon platform={detectedPlatform} size={24} />
               </div>
@@ -364,6 +371,9 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
                       e.preventDefault();
                       setUrl(extracted);
                       setValidationError(null);
+                      setPasteHintVisible(false);
+                      setPasteSuccess(true);
+                      setTimeout(() => setPasteSuccess(false), 1800);
                       try {
                         localStorage.setItem(LAST_COPIED_URL_KEY, extracted);
                       } catch {
@@ -382,14 +392,14 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
                 }}
                 onKeyDown={handleKeyDown}
                 placeholder={t.inputPlaceholder}
-                className="w-full min-w-0 py-1.5 text-sm sm:text-base md:text-lg bg-transparent text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none font-extrabold tracking-wide"
+                className="flex-1 w-full min-w-0 py-1.5 text-sm sm:text-base md:text-lg bg-transparent text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none font-extrabold tracking-wide"
               />
 
               {url && (
                 <button
                   type="button"
                   onClick={handleClear}
-                  className="p-2 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors shrink-0"
+                  className="p-2 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
                   title={t.clearInput}
                 >
                   <X className="w-5 h-5" />
@@ -397,14 +407,18 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
               )}
             </div>
 
-            {/* Explicit Manual Paste Button & Full-Width Contained Analyze Button */}
+            {/* Dedicated Action Bar (Row 2): Manual Paste Button + Analyze Link CTA */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 w-full min-w-0">
               <button
                 type="button"
                 onClick={handlePasteClipboard}
-                className="flex items-center justify-center sm:justify-start gap-2 px-3.5 py-2.5 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-500/30 text-indigo-700 dark:text-indigo-300 text-xs font-black cursor-pointer select-none min-w-0 transition-colors"
+                className={`flex items-center justify-center sm:justify-start gap-2 px-4 py-3 rounded-2xl border text-xs sm:text-sm font-black cursor-pointer select-none min-w-0 transition-all active:scale-98 ${
+                  pasteSuccess
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border-indigo-500/40 text-indigo-700 dark:text-indigo-200'
+                }`}
               >
-                <Clipboard className="w-4 h-4 text-indigo-500 shrink-0" />
+                <Clipboard className={`w-4 h-4 shrink-0 ${pasteSuccess ? 'text-emerald-500' : 'text-indigo-500'}`} />
                 <span className="truncate">
                   {pasteSuccess
                     ? isFa
@@ -424,7 +438,7 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
                 type="button"
                 onClick={() => handleAnalyzeClick()}
                 disabled={isLoading}
-                className="w-full sm:w-auto min-w-0 max-w-full overflow-hidden flex items-center justify-center gap-2 px-5 py-3.5 sm:py-4 rounded-2xl text-sm sm:text-base font-black text-white bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 border-t border-white/25 shadow-[0_5px_0_rgb(76,29,149),0_10px_20px_rgba(124,58,237,0.35)] active:translate-y-[3px] active:shadow-[0_2px_0_rgb(76,29,149)] disabled:opacity-55 disabled:cursor-not-allowed transition-all duration-150 cursor-pointer"
+                className="w-full sm:w-auto sm:min-w-[200px] min-w-0 max-w-full overflow-hidden flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-sm sm:text-base font-black text-white bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 border-t border-white/25 shadow-[0_5px_0_rgb(76,29,149),0_10px_20px_rgba(124,58,237,0.35)] active:translate-y-[3px] active:shadow-[0_2px_0_rgb(76,29,149)] disabled:opacity-55 disabled:cursor-not-allowed transition-all duration-150 cursor-pointer shrink-0"
               >
                 {isLoading ? (
                   <>
@@ -560,10 +574,10 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
               <Clipboard className="w-4 h-4 shrink-0 text-amber-500" />
               <span>
                 {isFa
-                  ? 'انگشت خود را داخل کادر لینک نگه دارید و گزینه Paste (جای‌گذاری) را بزنید.'
+                  ? 'کادر لینک آماده است: در کامپیوتر کلید Ctrl+V (یا کلیک راست ← Paste) و در موبایل لمس طولانی داخل کادر ← Paste را بزنید.'
                   : isAr
-                  ? 'اضغط مطولاً داخل مربع الرابط واختر لصق (Paste).'
-                  : 'Long-press inside the URL box and tap Paste.'}
+                  ? 'مربع الرابط جاهز: اضغط Ctrl+V على الكمبيوتر أو اضغط مطولاً ← لصق (Paste) على الهاتف.'
+                  : 'URL box focused: press Ctrl+V (or Right-click → Paste) on desktop, or long-press → Paste on mobile.'}
               </span>
             </div>
           )}

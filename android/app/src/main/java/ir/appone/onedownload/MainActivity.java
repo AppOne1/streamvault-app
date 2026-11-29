@@ -855,6 +855,34 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public String readClipboardText() {
+            final String[] result = new String[]{""};
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            try {
+                runOnUiThread(() -> {
+                    try {
+                        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (clipboard != null && clipboard.hasPrimaryClip()) {
+                            ClipData clip = clipboard.getPrimaryClip();
+                            if (clip != null && clip.getItemCount() > 0) {
+                                CharSequence text = clip.getItemAt(0).coerceToText(MainActivity.this);
+                                if (text != null) {
+                                    result[0] = text.toString();
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+                latch.await(1200, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+            }
+            return result[0] != null ? result[0] : "";
+        }
+
+        @JavascriptInterface
         public void startBazaarPurchase(final String productId) {
             launchBazaarPurchaseFlow(productId);
         }

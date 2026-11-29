@@ -1712,66 +1712,385 @@ async function extractViaYtDlp(
   }
 }
 
-/**
- * Helper: Extract Generic OpenGraph Video / Audio / Metadata from any webpage
- */
-async function extractOpenGraphMedia(url: string): Promise<ExtractedPlatformMedia | null> {
+const IRANIAN_PLATFORM_REGEX =
+  /(?:tamasha\.com|namasha\.com|eitaa\.com|eitaayar\.ir|rubika\.ir|ble\.ir|bale\.ai|splus\.ir|sapp\.ir|igap\.net|gap\.im|telewebion\.com|mp4\.ir|dideo\.ir|radiojavan\.com|music-fa\.com|musics-fa\.com|nex1music\.ir|fazmusic\.net|melobit\.com|upmusics\.com|ahangify\.com|rozmusic\.com|sakhamusic\.ir|musicdel\.ir|tabanmusic\.com|nikmusic\.net)/i;
+
+function resolveAbsoluteMediaCandidate(raw: string, baseUrl: string): string {
+  if (!raw) return '';
+  let cleaned = decodeHtmlEntities(raw)
+    .replace(/\\u0026/g, '&')
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/g, '&')
+    .trim();
+  if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('blob:') || cleaned.startsWith('javascript:')) {
+    return '';
+  }
   try {
-    if (/\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(url)) {
-      const fileName = decodeURIComponent(url.split('/').pop()?.split('?')[0] || 'Video.mp4');
-      return {
-        platform: 'generic',
-        title: fileName.replace(/\.(mp4|webm|mov|m4v)$/i, ''),
-        author: new URL(url).hostname.replace(/^www\./, ''),
-        duration: 120,
-        thumbnail: '',
-        heights: [720, 1080],
-        max_height: 1080,
-        est: {},
-        formats_map: { '720': url, '1080': url },
-        direct_video_url: url,
-        direct_audio_url: url
-      };
+    const resolved = new URL(cleaned, baseUrl).toString();
+    return isSafeUrl(resolved) ? resolved : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractMediaLinksFromHtml(html: string, baseUrl: string): {
+  videos: Array<{ url: string; height: number }>;
+  audios: Array<{ url: string; bitrate: number }>;
+  title: string;
+  thumbnail: string;
+} {
+  const videos: Array<{ url: string; height: number }> = [];
+  const audios: Array<{ url: string; bitrate: number }> = [];
+  const seen = new Set<string>();
+
+  const pushVideo = (raw: string, hintHeight = 720) => {
+    const abs = resolveAbsoluteMediaCandidate(raw, baseUrl);
+    if (!abs || seen.has(abs)) return;
+    if (/\.(?:swf|js|css|svg|png|jpe?g|webp|gif)(?:\?|$)/i.test(abs)) return;
+    seen.add(abs);
+    const hMatch = abs.match(/(\d{3,4})p/i) || abs.match(/[_-](\d{3,4})\.mp4/i);
+    const h = hMatch ? Number(hMatch[1]) : hintHeight;
+    videos.push({ url: abs, height: h >= 240 && h <= 2160 ? h : hintHeight });
+  };
+
+  const pushAudio = (raw: string, hintBitrate = 192) => {
+    const abs = resolveAbsoluteMediaCandidate(raw, baseUrl);
+    if (!abs || seen.has(abs)) return;
+    seen.add(abs);
+    const brMatch = abs.match(/(320|256|192|128|96|64)/);
+    const br = brMatch ? Number(brMatch[1]) : hintBitrate;
+    audios.push({ url: abs, bitrate: br });
+  };
+
+  const ogTitle =
+    html.match(/<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:title["']/i)?.[1] ||
+    html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] ||
+    '';
+  const ogImage =
+    html.match(/<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:image["']/i)?.[1] ||
+    '';
+
+  // 1. OpenGraph video / audio tags
+  for (const rx of [
+    /<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/gi,
+    /<meta[^>]+property=["']og:video:url["'][^>]+content=["']([^"']+)["']/gi,
+    /<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/gi,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::url|:secure_url)?["']/gi
+  ]) {
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(html)) !== null) {
+      if (m[1] && !/embed|player\.swf/i.test(m[1])) pushVideo(m[1], 720);
+    }
+  }
+  for (const rx of [
+    /<meta[^>]+property=["']og:audio(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/gi,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:audio(?::secure_url|:url)?["']/gi
+  ]) {
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(html)) !== null) {
+      if (m[1]) pushAudio(m[1], 192);
+    }
+  }
+
+  // 2. HTML <video>, <source>, <audio> tags
+  let m: RegExpExecArray | null;
+  const videoTagRx = /<(?:video|source)[^>]+(?:src|data-src|data-video)=["']([^"']+)["'][^>]*>/gi;
+  while ((m = videoTagRx.exec(html)) !== null) {
+    const tag = m[0];
+    const src = m[1];
+    if (/\.(?:mp3|m4a|ogg|wav|aac)(?:\?|$)/i.test(src) || /type=["']audio\//i.test(tag)) {
+      pushAudio(src, 192);
+    } else if (!/\.m3u8(?:\?|$)/i.test(src)) {
+      const labelH = tag.match(/(?:size|label|res|quality)=["']?(\d{3,4})/i)?.[1];
+      pushVideo(src, labelH ? Number(labelH) : 720);
+    }
+  }
+
+  const audioTagRx = /<audio[^>]+(?:src|data-src)=["']([^"']+)["'][^>]*>/gi;
+  while ((m = audioTagRx.exec(html)) !== null) {
+    pushAudio(m[1], 192);
+  }
+
+  // 3. JSON / Script / Download anchor links (.mp4, .webm, .mp3, .m4a)
+  const jsonMediaRx =
+    /(?:["'](?:contentUrl|video_url|videoUrl|file_url|fileUrl|stream_url|media_url|mp4_url|src|file|url)["']\s*:\s*["'](https?:\\?\/\\?\/[^"'\s<>]+\.(?:mp4|webm|mov|m4v|mp3|m4a|ogg|aac)(?:\?[^"'\s<>]*)?)["'])/gi;
+  while ((m = jsonMediaRx.exec(html)) !== null) {
+    const cand = m[1];
+    if (/\.(?:mp3|m4a|ogg|aac)(?:\?|$)/i.test(cand)) {
+      pushAudio(cand, 256);
+    } else {
+      pushVideo(cand, 720);
+    }
+  }
+
+  const directAnchorRx =
+    /href=["'](https?:\/\/[^"'\s<>]+\.(?:mp4|webm|mp3|m4a|ogg|wav)(?:\?[^"'\s<>]*)?)["']/gi;
+  while ((m = directAnchorRx.exec(html)) !== null) {
+    const cand = m[1];
+    if (/\.(?:mp3|m4a|ogg|wav)(?:\?|$)/i.test(cand)) {
+      pushAudio(cand, 256);
+    } else {
+      pushVideo(cand, 720);
+    }
+  }
+
+  // 4. Raw inline MP4/MP3 URLs in script blocks (common in Tamasha, Namasha, Eitaa, Rubika, Iranian music sites)
+  const rawMediaRx =
+    /https?:\\?\/\\?\/[^\s"'<>\\]+?\.(?:mp4|mp3|m4a)(?:\?[^\s"'<>\\]*)?/gi;
+  let rawCount = 0;
+  while ((m = rawMediaRx.exec(html)) !== null && rawCount < 25) {
+    rawCount++;
+    const cand = m[0];
+    if (/\.(?:mp3|m4a)(?:\?|$)/i.test(cand)) {
+      pushAudio(cand, 192);
+    } else {
+      pushVideo(cand, 720);
+    }
+  }
+
+  videos.sort((a, b) => b.height - a.height);
+  audios.sort((a, b) => b.bitrate - a.bitrate);
+
+  return {
+    videos,
+    audios,
+    title: decodeHtmlEntities(ogTitle).replace(/\s+/g, ' ').trim(),
+    thumbnail: resolveAbsoluteMediaCandidate(ogImage, baseUrl)
+  };
+}
+
+function buildProxiedExtractedMedia(params: {
+  platform: string;
+  title: string;
+  author: string;
+  duration?: number;
+  thumbnail?: string;
+  videos: Array<{ url: string; height: number }>;
+  audios: Array<{ url: string; bitrate: number }>;
+}): ExtractedPlatformMedia | null {
+  const { platform, title, author, duration = 120, thumbnail = '', videos, audios } = params;
+  const cleanTitle = (title || 'Media File').slice(0, 100);
+  const proxyWrap = (mediaUrl: string, ext: string) =>
+    `/api/media/proxy-stream?url=${encodeURIComponent(mediaUrl)}&ext=${ext}&title=${encodeURIComponent(cleanTitle)}`;
+
+  if (videos.length === 0 && audios.length === 0) return null;
+
+  const formatsMap: Record<string, string> = {};
+  const est: Record<string, number> = {};
+  const heights: number[] = [];
+
+  if (videos.length > 0) {
+    const standardTargets = [1080, 720, 480, 360];
+    for (const targetH of standardTargets) {
+      const exact = videos.find((v) => v.height === targetH);
+      const lower = videos.find((v) => v.height <= targetH);
+      const picked = exact || lower || videos[videos.length - 1] || videos[0];
+      if (picked) {
+        formatsMap[String(targetH)] = proxyWrap(picked.url, 'mp4');
+        heights.push(targetH);
+      }
+    }
+    const bestVideo = proxyWrap(videos[0].url, 'mp4');
+    const bestAudio = audios.length > 0 ? proxyWrap(audios[0].url, 'mp3') : bestVideo;
+    return {
+      platform,
+      title: cleanTitle,
+      author,
+      duration,
+      thumbnail: thumbnail ? `/api/media/thumbnail?url=${encodeURIComponent(thumbnail)}` : '',
+      heights: Array.from(new Set(heights)).sort((a, b) => a - b),
+      max_height: videos[0].height || 1080,
+      est,
+      formats_map: formatsMap,
+      direct_video_url: formatsMap['720'] || bestVideo,
+      direct_audio_url: bestAudio
+    };
+  }
+
+  // Audio-only (e.g. Iranian music portals or voice posts on Eitaa/Bale/Rubika)
+  const bestAudioRaw = audios[0].url;
+  const ext = bestAudioRaw.toLowerCase().includes('.m4a')
+    ? 'm4a'
+    : bestAudioRaw.toLowerCase().includes('.ogg')
+    ? 'ogg'
+    : 'mp3';
+  const proxiedAudio = proxyWrap(bestAudioRaw, ext);
+  return {
+    platform,
+    title: cleanTitle,
+    author,
+    duration,
+    thumbnail: thumbnail ? `/api/media/thumbnail?url=${encodeURIComponent(thumbnail)}` : '',
+    heights: [360, 480, 720, 1080],
+    max_height: 720,
+    est: {},
+    formats_map: {
+      '1080': proxiedAudio,
+      '720': proxiedAudio,
+      '480': proxiedAudio,
+      '360': proxiedAudio
+    },
+    direct_video_url: proxiedAudio,
+    direct_audio_url: proxiedAudio
+  };
+}
+
+/**
+ * Helper: Dedicated Extractor for Iranian Social Networks & Media Platforms
+ * (Tamasha, Namasha, Eitaa, Rubika, Bale, Soroush+, iGap, Gap, Telewebion, MP4.ir, Dideo, Iranian music portals)
+ */
+async function extractIranianPlatformMedia(url: string): Promise<ExtractedPlatformMedia | null> {
+  if (!isSafeUrl(url)) return null;
+  try {
+    const parsed = new URL(url.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+
+    // 1. Tamasha.com API + HTML Extractor
+    if (host.includes('tamasha.com')) {
+      const hashMatch = url.match(/tamasha\.com\/v\/([A-Za-z0-9_-]+)/i);
+      if (hashMatch && hashMatch[1]) {
+        const videoHash = hashMatch[1];
+        const apiUrl = `https://www.tamasha.com/api/v1/videos/${encodeURIComponent(videoHash)}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8000);
+        try {
+          const apiRes = await fetch(apiUrl, {
+            headers: { 'User-Agent': DESKTOP_CHROME_UA, Accept: 'application/json' },
+            signal: ctrl.signal
+          });
+          if (apiRes.ok) {
+            const json: any = await apiRes.json();
+            const v = json?.video || json?.data || json;
+            const videos: Array<{ url: string; height: number }> = [];
+            const sources = v?.files || v?.sources || v?.qualities || v?.urls || [];
+            if (Array.isArray(sources)) {
+              for (const item of sources) {
+                const candidate = typeof item === 'string' ? item : item?.url || item?.src || item?.file || item?.link;
+                if (typeof candidate === 'string' && isSafeUrl(candidate) && !candidate.includes('.m3u8')) {
+                  const h = Number(item?.height || item?.quality || item?.label?.replace?.(/\D/g, '') || 720) || 720;
+                  videos.push({ url: candidate, height: h });
+                }
+              }
+            }
+            if (typeof v?.streamUrl === 'string' && isSafeUrl(v.streamUrl) && !v.streamUrl.includes('.m3u8')) {
+              videos.push({ url: v.streamUrl, height: 720 });
+            }
+            if (videos.length > 0) {
+              return buildProxiedExtractedMedia({
+                platform: 'Tamasha',
+                title: v?.title || `ویدیو تماشا (${videoHash})`,
+                author: v?.channel?.name || v?.username || 'Tamasha',
+                duration: Number(v?.duration) || 120,
+                thumbnail: v?.thumbnail || v?.poster || '',
+                videos,
+                audios: []
+              });
+            }
+          }
+        } catch {
+          // fall through to HTML extraction
+        } finally {
+          clearTimeout(timer);
+        }
+      }
     }
 
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml'
-      },
-      redirect: 'follow'
-    });
+    // 2. Eitaa public channel/post extractor (try both direct URL and ?embed=1 view)
+    const candidatePageUrls: string[] = [url.trim()];
+    if (host.includes('eitaa.com') && !url.includes('embed=1')) {
+      const sep = url.includes('?') ? '&' : '?';
+      candidatePageUrls.unshift(`${url.trim()}${sep}embed=1`);
+    }
+
+    for (const pageUrl of candidatePageUrls) {
+      if (!isSafeUrl(pageUrl)) continue;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
+      try {
+        const res = await fetch(pageUrl, {
+          headers: {
+            'User-Agent': DESKTOP_CHROME_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8'
+          },
+          redirect: 'follow',
+          signal: ctrl.signal
+        });
+        if (!res.ok) continue;
+        const html = await res.text();
+        const extracted = extractMediaLinksFromHtml(html, res.url || pageUrl);
+        if (extracted.videos.length > 0 || extracted.audios.length > 0) {
+          return buildProxiedExtractedMedia({
+            platform: host,
+            title: extracted.title || `رسانه از ${host}`,
+            author: host,
+            duration: 120,
+            thumbnail: extracted.thumbnail,
+            videos: extracted.videos,
+            audios: extracted.audios
+          });
+        }
+      } catch {
+        // try next candidate URL
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * Helper: Extract Generic OpenGraph / HTML5 Video & Audio / Metadata from any public webpage
+ */
+async function extractOpenGraphMedia(url: string): Promise<ExtractedPlatformMedia | null> {
+  if (!isSafeUrl(url)) return null;
+  try {
+    if (/\.(mp4|webm|mov|m4v|mp3|m4a|ogg|wav)(\?.*)?$/i.test(url)) {
+      const isAudio = /\.(mp3|m4a|ogg|wav)(\?.*)?$/i.test(url);
+      const fileName = decodeURIComponent(url.split('/').pop()?.split('?')[0] || 'Media');
+      return buildProxiedExtractedMedia({
+        platform: new URL(url).hostname.replace(/^www\./, ''),
+        title: fileName.replace(/\.(mp4|webm|mov|m4v|mp3|m4a|ogg|wav)$/i, ''),
+        author: new URL(url).hostname.replace(/^www\./, ''),
+        videos: isAudio ? [] : [{ url, height: 1080 }],
+        audios: isAudio ? [{ url, bitrate: 256 }] : []
+      });
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 9000);
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        headers: {
+          'User-Agent': DESKTOP_CHROME_UA,
+          'Accept': 'text/html,application/xhtml+xml'
+        },
+        redirect: 'follow',
+        signal: ctrl.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) return null;
     const html = await res.text();
-
-    const ogTitle =
-      html.match(/<meta\s+property=["']og:title["']\s+content=["']([^"']+)["']/i)?.[1] ||
-      html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
-    const ogImage =
-      html.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']/i)?.[1];
-    const ogVideo =
-      html.match(/<meta\s+property=["']og:video:secure_url["']\s+content=["']([^"']+)["']/i)?.[1] ||
-      html.match(/<meta\s+property=["']og:video:url["']\s+content=["']([^"']+)["']/i)?.[1] ||
-      html.match(/<meta\s+property=["']og:video["']\s+content=["']([^"']+)["']/i)?.[1] ||
-      html.match(/<video[^>]+src=["']([^"']+\.mp4[^"']*)["']/i)?.[1] ||
-      html.match(/<source[^>]+src=["']([^"']+\.mp4[^"']*)["']/i)?.[1];
-
-    if (ogVideo && !ogVideo.includes('.swf') && !ogVideo.includes('embed')) {
-      const cleanVideo = decodeHtmlEntities(ogVideo);
-      const cleanThumb = ogImage ? decodeHtmlEntities(ogImage) : '';
-      return {
-        platform: new URL(url).hostname.replace(/^www\./, ''),
-        title: decodeHtmlEntities(ogTitle || 'Media Video').trim(),
-        author: new URL(url).hostname.replace(/^www\./, ''),
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    const extracted = extractMediaLinksFromHtml(html, res.url || url);
+    if (extracted.videos.length > 0 || extracted.audios.length > 0) {
+      return buildProxiedExtractedMedia({
+        platform: host,
+        title: extracted.title || `رسانه از ${host}`,
+        author: host,
         duration: 120,
-        thumbnail: cleanThumb ? `/api/media/thumbnail?url=${encodeURIComponent(cleanThumb)}` : '',
-        heights: [720, 1080],
-        max_height: 1080,
-        est: {},
-        formats_map: { '720': cleanVideo, '1080': cleanVideo },
-        direct_video_url: cleanVideo,
-        direct_audio_url: cleanVideo
-      };
+        thumbnail: extracted.thumbnail,
+        videos: extracted.videos,
+        audios: extracted.audios
+      });
     }
   } catch {
     // ignore
@@ -1815,6 +2134,17 @@ async function startServer() {
           return res.json({
             success: true,
             ...aparatData
+          });
+        }
+      }
+
+      // A2. Iranian Social Networks & Media Platforms (Tamasha, Namasha, Eitaa, Rubika, Bale, Soroush+, iGap, Gap, Telewebion, Iranian music/video portals)
+      if (IRANIAN_PLATFORM_REGEX.test(url)) {
+        const irData = await extractIranianPlatformMedia(url);
+        if (irData) {
+          return res.json({
+            success: true,
+            ...irData
           });
         }
       }
@@ -2119,6 +2449,24 @@ async function startServer() {
             title: aparatData.title,
             file_size: aparatData.est[targetHeight] || aparatData.est[String(bestMatchHeight)] || 15000000,
             thumbnail: aparatData.thumbnail
+          });
+        }
+      }
+
+      // Engine A2: Iranian Social Networks & Media Platforms (Tamasha, Namasha, Eitaa, Rubika, Bale, Soroush+, iGap, Gap, Telewebion, music portals)
+      if (IRANIAN_PLATFORM_REGEX.test(url)) {
+        const irData = await extractIranianPlatformMedia(url);
+        if (irData && (irData.direct_video_url || irData.direct_audio_url)) {
+          const reqH = String(Number(height) || 720);
+          const chosenUrl = audio
+            ? irData.direct_audio_url || irData.direct_video_url
+            : irData.formats_map[reqH] || irData.direct_video_url;
+          return res.json({
+            status: 'done',
+            direct_url: chosenUrl,
+            title: irData.title,
+            file_size: irData.est[reqH] || 10000000,
+            thumbnail: irData.thumbnail
           });
         }
       }
@@ -4250,8 +4598,26 @@ async function startServer() {
     }
   });
 
+  const resetPasswordRateMap = new Map<string, { count: number; resetAt: number }>();
+
   app.post('/api/account/reset-password', (req, res) => {
     try {
+      const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+      const now = Date.now();
+      const bucket = resetPasswordRateMap.get(clientIp);
+      if (bucket && bucket.resetAt > now) {
+        if (bucket.count >= 10) {
+          return res.status(429).json({
+            ok: false,
+            success: false,
+            error: 'تعداد درخواست‌های بازیابی رمز عبور زیاد است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.'
+          });
+        }
+        bucket.count += 1;
+      } else {
+        resetPasswordRateMap.set(clientIp, { count: 1, resetAt: now + 10 * 60 * 1000 });
+      }
+
       const { identifier, newPassword } = req.body || {};
       const primaryKey = normalizeServerAccountKey(identifier);
       const cleanNew = String(newPassword || '').trim();

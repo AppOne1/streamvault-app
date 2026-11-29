@@ -160,6 +160,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
     text: string;
+    showForgotAction?: boolean;
   } | null>(null);
   const [copiedRefCode, setCopiedRefCode] = useState(false);
   const fixedHardwareId = getOrCreateDeviceId();
@@ -548,7 +549,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 ? 'شماره همراه / ایمیل و رمز عبور با یکدیگر مطابقت ندارند!'
                 : isAr
                 ? 'رقم الهاتف أو البريد الإلكتروني وكلمة المرور غير متطابقين!'
-                : 'Phone/email and password do not match!'
+                : 'Phone/email and password do not match!',
+              showForgotAction: true
             });
             return;
           }
@@ -563,10 +565,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             setStatusMessage({
               type: 'error',
               text: isFa
-                ? 'شماره همراه / ایمیل و رمز عبور با یکدیگر مطابقت ندارند! لطفاً مجدد بررسی کنید.'
+                ? 'شماره همراه / ایمیل و رمز عبور با یکدیگر مطابقت ندارند! اگر رمز را فراموش کرده‌اید، از دکمه زیر رمز جدید بگذارید.'
                 : isAr
                 ? 'رقم الهاتف أو البريد الإلكتروني وكلمة المرور غير متطابقين!'
-                : 'Phone/email and password do not match!'
+                : 'Phone/email and password do not match!',
+              showForgotAction: true
             });
             return;
           }
@@ -722,15 +725,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
       } else {
-        setStatusMessage({
-          type: 'error',
-          text:
-            resetRes.error ||
-            (isFa
-              ? 'حسابی با این شماره همراه یا ایمیل ثبت نشده است.'
-              : 'Account not found.')
+        // If server returned 404 (e.g. account was created offline on this device earlier),
+        // check local vault strictly for THIS exact phone/email and re-sync with the new password.
+        const localExisting = await restoreAccountVaultSnapshot(cleanIdentifier, {
+          replaceQuota: true,
+          skipCloud: true
         });
-        return;
+        if (localExisting) {
+          await registerAccountWithServer({
+            identifier: cleanIdentifier,
+            password: cleanNewPass,
+            name: localExisting.user?.name,
+            country: localExisting.user?.country || country,
+            hardwareId: fixedHardwareId
+          });
+          savedVault = localExisting;
+        } else {
+          setStatusMessage({
+            type: 'error',
+            text:
+              resetRes.error ||
+              (isFa
+                ? 'حسابی با این شماره همراه یا ایمیل ثبت نشده است! لطفاً شماره موبایل یا ایمیل صحیح خود را وارد کنید.'
+                : isAr
+                ? 'لا يوجد حساب مسجل بهذا الرقم أو البريد!'
+                : 'No account found with this phone number or email.')
+          });
+          return;
+        }
       }
 
       const latestQuota = syncAccountVipAndReferral(cleanIdentifier);
@@ -1118,14 +1140,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="p-4 space-y-3.5 max-h-[80vh] overflow-y-auto">
           {statusMessage && (
             <div
-              className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-2 ${
+              className={`p-3 rounded-xl border text-xs font-extrabold space-y-2 ${
                 statusMessage.type === 'success'
                   ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
                   : 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-300'
               }`}
             >
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{statusMessage.text}</span>
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{statusMessage.text}</span>
+              </div>
+              {statusMessage.showForgotAction && guestMode !== 'forgot' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuestMode('forgot');
+                    setNewPassword('');
+                    setStatusMessage(null);
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-800 dark:text-amber-200 text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isFa
+                      ? 'فراموشی رمز عبور؟ تغییر سریع رمز با شماره موبایل یا ایمیل'
+                      : isAr
+                      ? 'نسيت كلمة المرور؟ تغيير سريع الآن'
+                      : 'Forgot Password? Reset Quickly Now'}
+                  </span>
+                </button>
+              )}
             </div>
           )}
 
@@ -1136,14 +1180,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="space-y-3.5 px-1">
               {guestMode === 'forgot' ? (
                 <form onSubmit={handleForgotPasswordSubmit} className="space-y-3">
+                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-bold text-emerald-800 dark:text-emerald-300 leading-relaxed flex items-start gap-2">
+                    <KeyRound className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <span>
+                      {isFa
+                        ? 'شماره موبایل یا ایمیل حساب خود و رمز عبور جدید را وارد کنید تا بلافاصله رمز تغییر کند و با تمام ویدیوها، سکه‌ها و اطلاعات قبلی وارد شوید.'
+                        : isAr
+                        ? 'أدخل رقم هاتفك أو بريدك الإلكتروني المسجل وكلمة المرور الجديدة لتحديثها والدخول فوراً.'
+                        : 'Enter your registered mobile number or email and choose a new password to recover your account immediately.'}
+                    </span>
+                  </div>
+
                   <div>
                     <input
                       type="text"
                       dir="ltr"
                       required
+                      autoComplete="username"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder={isFa ? 'ایمیل یا شماره موبایل' : isAr ? 'البريد الإلكتروني أو الهاتف' : 'Email or Mobile'}
+                      placeholder={
+                        isFa
+                          ? 'نام کاربری (ایمیل یا شماره موبایل ثبت‌شده)'
+                          : isAr
+                          ? 'اسم المستخدم (البريد الإلكتروني أو الهاتف)'
+                          : 'Registered Email or Mobile Number'
+                      }
                       className="w-full px-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 text-xs sm:text-sm font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 transition-colors"
                     />
                   </div>
@@ -1153,9 +1215,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type={showPassword ? 'text' : 'password'}
                       dir="ltr"
                       required
+                      autoComplete="new-password"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder={isFa ? 'رمز عبور جدید' : isAr ? 'كلمة المرور الجديدة' : 'New Password'}
+                      placeholder={
+                        isFa
+                          ? 'رمز عبور جدید (حداقل ۴ کاراکتر)'
+                          : isAr
+                          ? 'كلمة المرور الجديدة (٤ أحرف على الأقل)'
+                          : 'New Password (min 4 chars)'
+                      }
                       className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 text-xs sm:text-sm font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 transition-colors"
                     />
                     <button
@@ -1169,13 +1238,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                   <button
                     type="submit"
-                    className="w-full py-3 px-4 rounded-2xl text-sm font-black text-slate-950 bg-emerald-500 hover:bg-emerald-400 shadow-md shadow-emerald-500/20 transition-all active:scale-98 cursor-pointer"
+                    disabled={isSubmittingAuth}
+                    className="w-full py-3 px-4 rounded-2xl text-sm font-black text-slate-950 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 shadow-md shadow-emerald-500/20 transition-all active:scale-98 cursor-pointer"
                   >
-                    {isFa
-                      ? 'بازنشانی رمز عبور و ورود'
+                    {isSubmittingAuth
+                      ? isFa
+                        ? 'در حال ثبت رمز جدید...'
+                        : isAr
+                        ? 'جاري تحديث كلمة المرور...'
+                        : 'Updating Password...'
+                      : isFa
+                      ? 'تغییر رمز عبور و ورود به حساب'
                       : isAr
-                      ? 'إعادة تعيين كلمة المرور والدخول'
-                      : 'Reset Password & Sign In'}
+                      ? 'تغيير كلمة المرور والدخول'
+                      : 'Change Password & Sign In'}
                   </button>
 
                   <div className="text-center pt-1">

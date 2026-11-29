@@ -89,5 +89,37 @@
     },
     "createdAt": 1795913173572,
     "updatedAt": 1795913173572
+  },
+  "09195955460": {
+    "identifier": "09195955460",
+    "user": {
+      "id": "user-340129b0ea81",
+      "name": "09195955460",
+      "email": "09195955460",
+      "phone": "09195955460",
+      "country": "IR",
+      "passwordHash": "scrypt$ece921d1af36b021c331c549f2869672$7c5cb3ed338a7b82260416b12fed1d5bbefeadbf66cc6b65af7275a75d092aee366e314085cd0c7560a843f3d01f1ebfa2a0fbe6e3ba8bc078c1480e6a19464b",
+      "avatarUrl": "",
+      "plan": "Free",
+      "quotaUsedMb": 0,
+      "quotaMaxMb": 1024
+    },
+    "tasks": [],
+    "quotaSnapshot": {
+      "coins": 0,
+      "referralState": {
+        "myReferralCode": "",
+        "invitedUsers": [],
+        "vipUnlockedByReferral": false
+      },
+      "vipState": {
+        "vipActive": false,
+        "vipPlan": "1",
+        "vipExpiry": 0,
+        "planName": ""
+      }
+    },
+    "createdAt": 1795917487157,
+    "updatedAt": 1795917487247
   }
 }

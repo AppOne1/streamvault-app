@@ -913,6 +913,107 @@ async function probeViaSaveVideoClientSide(
   return null;
 }
 
+const IRANIAN_SOCIAL_URL_REGEX =
+  /(?:tamasha\.com|namasha\.com|eitaa\.com|eitaayar\.ir|rubika\.ir|ble\.ir|bale\.ai|splus\.ir|sapp\.ir|igap\.net|gap\.im|telewebion\.com|mp4\.ir|dideo\.ir|radiojavan\.com|music-fa\.com|musics-fa\.com|nex1music\.ir|fazmusic\.net|melobit\.com|upmusics\.com|ahangify\.com|rozmusic\.com|sakhamusic\.ir|musicdel\.ir|tabanmusic\.com|nikmusic\.net)/i;
+
+async function probeIranianPlatformNative(url: string): Promise<{
+  title: string;
+  author: string;
+  duration: number;
+  thumbnail: string;
+  directVideoUrl: string;
+  directAudioUrl: string;
+  formatsMap?: Record<string, string>;
+} | null> {
+  if (!isCapacitorOrNative()) return null;
+  try {
+    const parsed = new URL(url.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const pageUrls: string[] = [url.trim()];
+    if (host.includes('eitaa.com') && !url.includes('embed=1')) {
+      pageUrls.unshift(`${url.trim()}${url.includes('?') ? '&' : '?'}embed=1`);
+    }
+
+    for (const target of pageUrls) {
+      const resp = await CapacitorHttp.get({
+        url: target,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8'
+        },
+        connectTimeout: 9000,
+        readTimeout: 9000
+      });
+      if (resp.status < 200 || resp.status >= 300 || typeof resp.data !== 'string') continue;
+      const html = resp.data;
+      const titleMatch =
+        html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+        html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] ||
+        `رسانه از ${host}`;
+      const thumbMatch =
+        html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] || '';
+
+      const mediaMatches: string[] = [];
+      const rxList = [
+        /<meta[^>]+property=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/gi,
+        /<(?:video|source|audio)[^>]+(?:src|data-src)=["']([^"']+)["']/gi,
+        /href=["'](https?:\/\/[^"'\s<>]+\.(?:mp4|mp3|m4a|ogg)(?:\?[^"'\s<>]*)?)["']/gi,
+        /https?:\\?\/\\?\/[^\s"'<>\\]+?\.(?:mp4|mp3|m4a)(?:\?[^\s"'<>\\]*)?/gi
+      ];
+      for (const rx of rxList) {
+        let m: RegExpExecArray | null;
+        while ((m = rx.exec(html)) !== null) {
+          const raw = (m[1] || m[0] || '')
+            .replace(/\\u0026/g, '&')
+            .replace(/\\\//g, '/')
+            .replace(/&amp;/g, '&')
+            .trim();
+          if (raw && !raw.includes('.m3u8') && !raw.includes('.swf')) {
+            try {
+              const abs = new URL(raw, target).toString();
+              if (isSupportedMediaUrl(abs) && !mediaMatches.includes(abs)) {
+                mediaMatches.push(abs);
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+
+      const bestVideo = mediaMatches.find((u) => /\.(?:mp4|webm|mov)(?:\?|$)/i.test(u)) || mediaMatches[0];
+      const bestAudio =
+        mediaMatches.find((u) => /320.*\.(?:mp3|m4a)/i.test(u)) ||
+        mediaMatches.find((u) => /\.(?:mp3|m4a|ogg)(?:\?|$)/i.test(u)) ||
+        bestVideo;
+
+      if (bestVideo || bestAudio) {
+        const proxiedVideo = wrapWithNativeLocalProxy(bestVideo || bestAudio);
+        const proxiedAudio = wrapWithNativeLocalProxy(bestAudio || bestVideo);
+        return {
+          title: titleMatch.replace(/\s+/g, ' ').trim().slice(0, 100),
+          author: host,
+          duration: 120,
+          thumbnail: thumbMatch ? getSafeThumbnail(thumbMatch) : '',
+          directVideoUrl: proxiedVideo,
+          directAudioUrl: proxiedAudio,
+          formatsMap: {
+            '1080': proxiedVideo,
+            '720': proxiedVideo,
+            '480': proxiedVideo,
+            '360': proxiedVideo
+          }
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 /**
  * Fetches real video metadata & stream formats via backend `/api/media/probe` (on Web)
  * and native CapacitorHttp / multi-platform resolvers (on Android APK & Web fallback).
@@ -955,6 +1056,20 @@ export async function parseMediaUrl(url: string): Promise<ParsedMediaInfo> {
       formatsMap = aparatInfo.formatsMap;
       directVideoUrl = aparatInfo.directVideoUrl;
       directAudioUrl = aparatInfo.directVideoUrl;
+    }
+  }
+
+  // 0b. Native Android Iranian Social & Media Platforms Extractor (Eitaa, Rubika, Bale, Soroush+, Tamasha, Namasha, Iranian music portals)
+  if (isCapacitorOrNative() && !directVideoUrl && IRANIAN_SOCIAL_URL_REGEX.test(cleanUrl)) {
+    const irNative = await probeIranianPlatformNative(cleanUrl);
+    if (irNative) {
+      resolvedTitle = irNative.title;
+      resolvedAuthor = irNative.author;
+      durationSeconds = irNative.duration;
+      if (irNative.thumbnail) resolvedThumbnail = irNative.thumbnail;
+      formatsMap = irNative.formatsMap;
+      directVideoUrl = irNative.directVideoUrl;
+      directAudioUrl = irNative.directAudioUrl;
     }
   }
 
