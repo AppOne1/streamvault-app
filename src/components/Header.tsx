@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, Globe, Moon, Sun, Crown, Coins, User } from 'lucide-react';
+import { Download, Globe, Moon, Sun, Crown, Coins, User, Settings } from 'lucide-react';
 import { Language, ThemeMode, UserSession } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { isCapacitorOrNative } from '../services/platformDetector';
@@ -14,12 +14,14 @@ interface HeaderProps {
   quotaInfo: QuotaInfo;
   coinsBalance: number;
   isInstallable: boolean;
+  activeTab?: string;
   onToggleTheme: () => void;
   onToggleLanguage: () => void;
   onTriggerInstall: () => void;
   onOpenInstallGuide?: () => void;
   onOpenAuth: () => void;
   onOpenUpgrade: () => void;
+  onOpenSettings?: () => void;
   onOpenShare?: () => void;
 }
 
@@ -34,12 +36,14 @@ export const Header: React.FC<HeaderProps> = ({
   quotaInfo,
   coinsBalance,
   isInstallable,
+  activeTab,
   onToggleTheme,
   onToggleLanguage,
   onTriggerInstall,
   onOpenInstallGuide,
   onOpenAuth,
-  onOpenUpgrade
+  onOpenUpgrade,
+  onOpenSettings
 }) => {
   const t = getTranslation(language);
   const isFa = language === 'fa';
@@ -231,6 +235,26 @@ export const Header: React.FC<HeaderProps> = ({
             <Crown className={`w-3.5 h-3.5 shrink-0 ${quotaInfo.isPro ? 'fill-slate-950 text-slate-950' : 'text-amber-300'}`} />
             <span className="text-[11px] font-black">{vipDaysLabel}</span>
           </button>
+
+          {/* Settings Button Moved to Top Header (Always Accessible on Mobile & Desktop) */}
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className={`flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold transition-all duration-150 shrink-0 cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-t border-white/25 shadow-[0_3px_0_rgb(76,29,149)]'
+                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 btn-3d-secondary active:translate-y-[3px]'
+              }`}
+              title={t.tabSettings}
+              aria-label={t.tabSettings}
+            >
+              <Settings className={`w-4 h-4 shrink-0 ${activeTab === 'settings' ? 'rotate-45 transition-transform' : ''}`} />
+              <span className="hidden md:inline text-[11px] font-black whitespace-nowrap">
+                {t.tabSettings}
+              </span>
+            </button>
+          )}
         </div>
       </div>
     </header>

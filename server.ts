@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Readable, pipeline } from 'stream';
+import crypto from 'crypto';
 
 const execFileAsync = promisify(execFile);
 
@@ -1803,8 +1804,8 @@ async function startServer() {
   app.post('/api/media/probe', async (req, res) => {
     try {
       const { url } = req.body;
-      if (!url) {
-        return res.status(400).json({ error: 'URL is required' });
+      if (!url || typeof url !== 'string' || !isSafeUrl(url.trim())) {
+        return res.status(400).json({ error: 'Valid public HTTP/HTTPS URL is required' });
       }
 
       // A. Aparat (aparat.com/v/...)
@@ -1996,6 +1997,65 @@ async function startServer() {
         });
       }
 
+      // G. Direct Media File Fallback (direct .mp4/.mp3/.m4a/.webm/.mkv/.mov or Content-Type video/*/audio/*)
+      try {
+        const cleanDirect = url.trim();
+        const isMediaExt = /\.(mp4|mp3|m4a|webm|mkv|mov|wav|ogg|aac|flac)(\?.*|#.*)?$/i.test(cleanDirect);
+        let headContentType = '';
+        let headContentLength = 0;
+        if (!isMediaExt) {
+          const headCtrl = new AbortController();
+          const headTimer = setTimeout(() => headCtrl.abort(), 5000);
+          try {
+            const headRes = await fetch(cleanDirect, {
+              method: 'HEAD',
+              headers: { 'User-Agent': DESKTOP_CHROME_UA },
+              signal: headCtrl.signal
+            });
+            headContentType = (headRes.headers.get('content-type') || '').toLowerCase();
+            headContentLength = Number(headRes.headers.get('content-length') || '0') || 0;
+          } finally {
+            clearTimeout(headTimer);
+          }
+        }
+        if (
+          isMediaExt ||
+          headContentType.startsWith('video/') ||
+          headContentType.startsWith('audio/')
+        ) {
+          const isAudioDirect =
+            /\.(mp3|m4a|wav|ogg|aac|flac)(\?.*|#.*)?$/i.test(cleanDirect) ||
+            headContentType.startsWith('audio/');
+          const extMatch = cleanDirect.match(/\.(mp4|mp3|m4a|webm|mkv|mov|wav|ogg|aac|flac)(?:\?|#|$)/i);
+          const ext = extMatch ? extMatch[1].toLowerCase() : isAudioDirect ? 'mp3' : 'mp4';
+          const parsedU = new URL(cleanDirect);
+          const fileTitle =
+            decodeURIComponent(parsedU.pathname.split('/').filter(Boolean).pop() || 'Media File').replace(
+              /\.[^.]+$/,
+              ''
+            ) || 'Media File';
+          const proxiedUrl = `/api/media/proxy-stream?url=${encodeURIComponent(cleanDirect)}&ext=${ext}&title=${encodeURIComponent(fileTitle)}`;
+          const estBytes = headContentLength > 30000 ? headContentLength : isAudioDirect ? 4500000 : 12000000;
+          return res.json({
+            success: true,
+            platform: 'Direct',
+            title: fileTitle.slice(0, 90),
+            author: parsedU.hostname.replace(/^www\./, ''),
+            duration: 120,
+            max_height: 1080,
+            heights: [360, 480, 720, 1080],
+            est: { '360': estBytes, '480': estBytes, '720': estBytes, '1080': estBytes },
+            audio_est: isAudioDirect ? estBytes : undefined,
+            thumbnail: '',
+            formats_map: { '360': proxiedUrl, '480': proxiedUrl, '720': proxiedUrl, '1080': proxiedUrl },
+            direct_video_url: proxiedUrl,
+            direct_audio_url: proxiedUrl
+          });
+        }
+      } catch {
+        // ignore direct HEAD check failure
+      }
+
       return res.status(422).json({
         success: false,
         error: 'Could not resolve media metadata from source URL'
@@ -2013,8 +2073,27 @@ async function startServer() {
   app.post('/api/media/start', async (req, res) => {
     try {
       const { url, height, audio } = req.body;
-      if (!url) {
-        return res.status(400).json({ error: 'URL is required' });
+      if (!url || typeof url !== 'string' || !isSafeUrl(url.trim())) {
+        return res.status(400).json({ error: 'Valid public HTTP/HTTPS URL is required' });
+      }
+
+      // Direct media file link check
+      const cleanStartUrl = url.trim();
+      if (/\.(mp4|mp3|m4a|webm|mkv|mov|wav|ogg|aac|flac)(\?.*|#.*)?$/i.test(cleanStartUrl)) {
+        const extMatch = cleanStartUrl.match(/\.(mp4|mp3|m4a|webm|mkv|mov|wav|ogg|aac|flac)(?:\?|#|$)/i);
+        const ext = extMatch ? extMatch[1].toLowerCase() : audio ? 'mp3' : 'mp4';
+        const parsedU = new URL(cleanStartUrl);
+        const fileTitle =
+          decodeURIComponent(parsedU.pathname.split('/').filter(Boolean).pop() || 'media').replace(
+            /\.[^.]+$/,
+            ''
+          ) || 'media';
+        return res.json({
+          status: 'done',
+          direct_url: `/api/media/proxy-stream?url=${encodeURIComponent(cleanStartUrl)}&ext=${ext}&title=${encodeURIComponent(fileTitle)}`,
+          title: fileTitle,
+          file_size: 12000000
+        });
       }
 
       // Engine A: Aparat Direct Stream Resolution (Strictly matches requested height first)
@@ -3631,14 +3710,159 @@ async function startServer() {
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
       .trim()
       .toLowerCase();
-    if (/^\+989\d{9}$/.test(s)) {
-      s = '0' + s.slice(3);
-    } else if (/^989\d{9}$/.test(s)) {
-      s = '0' + s.slice(2);
-    } else if (/^9\d{9}$/.test(s)) {
-      s = '0' + s;
+    if (s.includes('@')) {
+      return s.replace(/\s+/g, '');
+    }
+    const phoneDigits = s.replace(/[\s\-()]/g, '');
+    if (/^(\+98|0098|98)?0?9\d{9}$/.test(phoneDigits)) {
+      const core = phoneDigits.replace(/^(\+98|0098|98|0)/, '');
+      return '0' + core;
+    }
+    if (/^00\d{7,15}$/.test(phoneDigits)) {
+      return '+' + phoneDigits.slice(2);
+    }
+    if (/^\+?\d{7,15}$/.test(phoneDigits)) {
+      return phoneDigits;
     }
     return s;
+  }
+
+  function isValidServerEmailOrPhone(raw?: string | null): boolean {
+    const key = normalizeServerAccountKey(raw);
+    if (!key || key.length < 5 || key.length > 120) return false;
+    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(key);
+    const isPhone = /^\+?\d{7,15}$/.test(key);
+    return isEmail || isPhone;
+  }
+
+  // Server-only HMAC signing secret for Bearer auth tokens (stored only server-side)
+  const sessionSecretFile = path.join(referralDataDir, 'session_secret.key');
+  const SESSION_TOKEN_SECRET = (() => {
+    if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+      return process.env.SESSION_SECRET;
+    }
+    try {
+      if (fs.existsSync(sessionSecretFile)) {
+        const existingSecret = fs.readFileSync(sessionSecretFile, 'utf-8').trim();
+        if (existingSecret.length >= 32) return existingSecret;
+      }
+      if (!fs.existsSync(referralDataDir)) {
+        fs.mkdirSync(referralDataDir, { recursive: true });
+      }
+      const generated = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(sessionSecretFile, generated, { mode: 0o600, encoding: 'utf-8' });
+      return generated;
+    } catch {
+      return crypto.randomBytes(32).toString('hex');
+    }
+  })();
+
+  function hashPasswordScrypt(plainPassword: string): string {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
+    return `scrypt$${salt}$${derived}`;
+  }
+
+  function verifyPasswordServer(
+    plainPassword: string,
+    storedHash?: string,
+    legacyClientDigest?: string
+  ): boolean {
+    if (!storedHash || typeof storedHash !== 'string') return false;
+    if (storedHash.startsWith('scrypt$')) {
+      const parts = storedHash.split('$');
+      if (parts.length !== 3) return false;
+      const [, salt, expectedHex] = parts;
+      try {
+        const derivedBuf = crypto.scryptSync(plainPassword, salt, 64);
+        const expectedBuf = Buffer.from(expectedHex, 'hex');
+        if (derivedBuf.length !== expectedBuf.length) return false;
+        return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+      } catch {
+        return false;
+      }
+    }
+    // Backward compatibility for legacy accounts created before scrypt migration
+    const plainBuf = Buffer.from(plainPassword);
+    const storedBuf = Buffer.from(storedHash);
+    if (plainBuf.length === storedBuf.length && crypto.timingSafeEqual(plainBuf, storedBuf)) {
+      return true;
+    }
+    if (legacyClientDigest) {
+      const legBuf = Buffer.from(legacyClientDigest);
+      if (legBuf.length === storedBuf.length && crypto.timingSafeEqual(legBuf, storedBuf)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function issueAuthToken(accountKey: string): string {
+    const payload = {
+      sub: accountKey,
+      iat: Date.now(),
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000
+    };
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', SESSION_TOKEN_SECRET)
+      .update(encoded)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  function verifyAuthToken(req: express.Request): string | null {
+    const authHeader = String(req.headers.authorization || '').trim();
+    if (!authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.slice(7).trim();
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_TOKEN_SECRET)
+      .update(encoded)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8'));
+      if (!parsed || typeof parsed.sub !== 'string' || Number(parsed.exp) < Date.now()) {
+        return null;
+      }
+      return normalizeServerAccountKey(parsed.sub);
+    } catch {
+      return null;
+    }
+  }
+
+  function sanitizeVaultForClient(entry: any) {
+    if (!entry || typeof entry !== 'object') return null;
+    const { passwordHash: _topPw, ...rest } = entry;
+    const safeUser = entry.user ? { ...entry.user } : {};
+    delete safeUser.passwordHash;
+    return {
+      ...rest,
+      user: safeUser
+    };
+  }
+
+  function findAccountStrictlyByKey(accounts: Record<string, any>, key: string): any | null {
+    if (!key) return null;
+    if (accounts[key]) return accounts[key];
+    for (const acc of Object.values(accounts)) {
+      if (!acc || typeof acc !== 'object') continue;
+      if (
+        normalizeServerAccountKey(acc.identifier) === key ||
+        normalizeServerAccountKey(acc.user?.email) === key ||
+        normalizeServerAccountKey(acc.user?.phone) === key
+      ) {
+        return acc;
+      }
+    }
+    return null;
   }
 
   function loadCloudReferrals(): Record<string, CloudReferralEntry[]> {
@@ -3806,62 +4030,355 @@ async function startServer() {
   });
 
   /**
-   * 8b. Cloud Account Vault Sync & Restore (/api/account/sync & /api/account/restore)
-   * Ensures that logging out and logging back in with the same username/email/phone & password
-   * on Web OR Android APK restores 100% of downloaded videos, audios, saved items, coins,
-   * daily quota, daily check-in status, referrals, and VIP subscription.
+   * 8b. Strict Account Authentication & Cloud Account Vault Sync/Restore
+   * Every account is strictly isolated by normalized phone number or email address.
+   * Passwords are verified server-side with crypto.scryptSync + timingSafeEqual.
    */
+  app.post('/api/account/register', (req, res) => {
+    try {
+      const { identifier, password, name, country, referralCode, hardwareId } = req.body || {};
+      const primaryKey = normalizeServerAccountKey(identifier);
+      const cleanPass = String(password || '').trim();
+
+      if (!isValidServerEmailOrPhone(primaryKey)) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          code: 'INVALID_IDENTIFIER',
+          error: 'لطفاً شماره موبایل یا آدرس ایمیل معتبر وارد کنید.'
+        });
+      }
+      if (cleanPass.length < 4 || cleanPass.length > 128) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          code: 'INVALID_PASSWORD',
+          error: 'رمز عبور باید حداقل ۴ کاراکتر باشد.'
+        });
+      }
+
+      const accounts = loadCloudAccounts();
+      const existing = findAccountStrictlyByKey(accounts, primaryKey);
+      if (existing) {
+        return res.status(409).json({
+          ok: false,
+          success: false,
+          code: 'ACCOUNT_EXISTS',
+          error: 'این شماره همراه یا ایمیل قبلاً ثبت‌نام شده است. لطفاً از بخش ورود استفاده کنید.'
+        });
+      }
+
+      const isEmail = primaryKey.includes('@');
+      const displayName =
+        (typeof name === 'string' && name.trim().slice(0, 60)) ||
+        (isEmail ? primaryKey.split('@')[0] : primaryKey);
+
+      const passwordHash = hashPasswordScrypt(cleanPass);
+      const newEntry = {
+        identifier: primaryKey,
+        user: {
+          id: `user-${crypto.randomBytes(6).toString('hex')}`,
+          name: displayName,
+          email: isEmail ? primaryKey : primaryKey,
+          phone: isEmail ? undefined : primaryKey,
+          country: country || 'IR',
+          passwordHash,
+          avatarUrl: '',
+          plan: 'Free',
+          quotaUsedMb: 0,
+          quotaMaxMb: 1024
+        },
+        tasks: [],
+        quotaSnapshot: {
+          coins: 0,
+          referralState: {
+            myReferralCode: '',
+            invitedUsers: [],
+            appliedReferralCode:
+              typeof referralCode === 'string' && referralCode.trim().length >= 3
+                ? referralCode.trim().toUpperCase()
+                : undefined,
+            vipUnlockedByReferral: false
+          },
+          vipState: {
+            vipActive: false,
+            vipPlan: '1',
+            vipExpiry: 0,
+            planName: ''
+          }
+        },
+        hardwareId: typeof hardwareId === 'string' ? hardwareId : undefined,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+
+      accounts[primaryKey] = newEntry;
+      saveCloudAccounts(accounts);
+
+      const token = issueAuthToken(primaryKey);
+      const safeVault = sanitizeVaultForClient(newEntry);
+      return res.status(201).json({
+        ok: true,
+        success: true,
+        token,
+        vault: safeVault,
+        vaultEntry: safeVault
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        success: false,
+        error: err?.message || 'Registration failed'
+      });
+    }
+  });
+
+  app.post('/api/account/login', (req, res) => {
+    try {
+      const { identifier, password, legacyDigest } = req.body || {};
+      const primaryKey = normalizeServerAccountKey(identifier);
+      const cleanPass = String(password || '').trim();
+
+      if (!isValidServerEmailOrPhone(primaryKey)) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          code: 'INVALID_IDENTIFIER',
+          error: 'لطفاً شماره موبایل یا آدرس ایمیل معتبر وارد کنید.'
+        });
+      }
+      if (cleanPass.length < 4) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          code: 'INVALID_PASSWORD',
+          error: 'رمز عبور باید حداقل ۴ کاراکتر باشد.'
+        });
+      }
+
+      const accounts = loadCloudAccounts();
+      const found = findAccountStrictlyByKey(accounts, primaryKey);
+      if (!found) {
+        return res.status(404).json({
+          ok: false,
+          success: false,
+          code: 'ACCOUNT_NOT_FOUND',
+          error: 'حسابی با این شماره همراه یا ایمیل ثبت نشده است. لطفاً ابتدا ثبت‌نام کنید.'
+        });
+      }
+
+      const storedHash = found.user?.passwordHash || found.passwordHash;
+      const isValid = verifyPasswordServer(
+        cleanPass,
+        storedHash,
+        typeof legacyDigest === 'string' ? legacyDigest : undefined
+      );
+      if (!isValid) {
+        return res.status(401).json({
+          ok: false,
+          success: false,
+          code: 'INVALID_CREDENTIALS',
+          error: 'شماره همراه / ایمیل و رمز عبور با یکدیگر مطابقت ندارند.'
+        });
+      }
+
+      // Upgrade legacy hash to scrypt on successful login
+      if (storedHash && !storedHash.startsWith('scrypt$')) {
+        found.user = { ...(found.user || {}), passwordHash: hashPasswordScrypt(cleanPass) };
+        accounts[primaryKey] = found;
+        saveCloudAccounts(accounts);
+      }
+
+      const canonicalKey = normalizeServerAccountKey(found.identifier || primaryKey);
+      const token = issueAuthToken(canonicalKey);
+      const safeVault = sanitizeVaultForClient(found);
+      return res.json({
+        ok: true,
+        success: true,
+        token,
+        vault: safeVault,
+        vaultEntry: safeVault
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        success: false,
+        error: err?.message || 'Login failed'
+      });
+    }
+  });
+
+  app.post('/api/account/change-password', (req, res) => {
+    try {
+      const authKey = verifyAuthToken(req);
+      if (!authKey) {
+        return res.status(401).json({ ok: false, success: false, error: 'احراز هویت نامعتبر است.' });
+      }
+      const { currentPassword, newPassword } = req.body || {};
+      const cleanNew = String(newPassword || '').trim();
+      if (cleanNew.length < 4 || cleanNew.length > 128) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.'
+        });
+      }
+
+      const accounts = loadCloudAccounts();
+      const found = findAccountStrictlyByKey(accounts, authKey);
+      if (!found) {
+        return res.status(404).json({ ok: false, success: false, error: 'حساب کاربری یافت نشد.' });
+      }
+
+      const storedHash = found.user?.passwordHash || found.passwordHash;
+      if (storedHash && !verifyPasswordServer(String(currentPassword || '').trim(), storedHash)) {
+        return res.status(401).json({
+          ok: false,
+          success: false,
+          error: 'رمز عبور فعلی نادرست است!'
+        });
+      }
+
+      found.user = { ...(found.user || {}), passwordHash: hashPasswordScrypt(cleanNew) };
+      found.updatedAt = Date.now();
+      accounts[authKey] = found;
+      saveCloudAccounts(accounts);
+
+      return res.json({ ok: true, success: true });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, success: false, error: err?.message || 'Failed' });
+    }
+  });
+
+  app.post('/api/account/reset-password', (req, res) => {
+    try {
+      const { identifier, newPassword } = req.body || {};
+      const primaryKey = normalizeServerAccountKey(identifier);
+      const cleanNew = String(newPassword || '').trim();
+      if (!isValidServerEmailOrPhone(primaryKey)) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          error: 'لطفاً شماره موبایل یا ایمیل معتبر وارد کنید.'
+        });
+      }
+      if (cleanNew.length < 4 || cleanNew.length > 128) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.'
+        });
+      }
+
+      const accounts = loadCloudAccounts();
+      const found = findAccountStrictlyByKey(accounts, primaryKey);
+      if (!found) {
+        return res.status(404).json({
+          ok: false,
+          success: false,
+          code: 'ACCOUNT_NOT_FOUND',
+          error: 'حسابی با این شماره همراه یا ایمیل ثبت نشده است.'
+        });
+      }
+
+      found.user = { ...(found.user || {}), passwordHash: hashPasswordScrypt(cleanNew) };
+      found.updatedAt = Date.now();
+      const canonicalKey = normalizeServerAccountKey(found.identifier || primaryKey);
+      accounts[canonicalKey] = found;
+      saveCloudAccounts(accounts);
+
+      const token = issueAuthToken(canonicalKey);
+      const safeVault = sanitizeVaultForClient(found);
+      return res.json({
+        ok: true,
+        success: true,
+        token,
+        vault: safeVault,
+        vaultEntry: safeVault
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, success: false, error: err?.message || 'Reset failed' });
+    }
+  });
+
   app.post('/api/account/sync', (req, res) => {
     try {
       const payload = req.body;
       if (!payload || typeof payload !== 'object') {
-        return res.status(400).json({ success: false, error: 'Invalid account payload' });
+        return res.status(400).json({ ok: false, success: false, error: 'Invalid account payload' });
       }
+
+      // Support both { identifier, vaultEntry } and flat { identifier, user, tasks, ... }
+      const entrySource = payload.vaultEntry && typeof payload.vaultEntry === 'object'
+        ? payload.vaultEntry
+        : payload;
 
       const rawId =
         payload.identifier ||
-        payload.user?.email ||
-        payload.user?.phone ||
-        payload.user?.name ||
+        entrySource.identifier ||
+        entrySource.user?.email ||
+        entrySource.user?.phone ||
         '';
       const primaryKey = normalizeServerAccountKey(rawId);
-      if (!primaryKey) {
-        return res.status(400).json({ success: false, error: 'Account identifier required' });
+      if (!isValidServerEmailOrPhone(primaryKey)) {
+        return res.status(400).json({ ok: false, success: false, error: 'Valid account identifier required' });
+      }
+
+      // Enforce authenticated ownership so one account can never overwrite another
+      const authKey = verifyAuthToken(req);
+      if (!authKey || authKey !== primaryKey) {
+        return res.status(401).json({ ok: false, success: false, error: 'Authentication required' });
       }
 
       const accounts = loadCloudAccounts();
-      const existing = accounts[primaryKey] || {};
+      const existing = findAccountStrictlyByKey(accounts, primaryKey) || {};
 
-      // Merge tasks so no previously downloaded video/audio or starred/vaulted item is ever lost
+      // Merge tasks belonging ONLY to this authenticated account
+      const incomingTasks = Array.isArray(entrySource.tasks) ? entrySource.tasks : [];
       const taskMap = new Map<string, any>();
       if (Array.isArray(existing.tasks)) {
         for (const t of existing.tasks) {
           if (t && t.id) taskMap.set(t.id, t);
         }
       }
-      if (Array.isArray(payload.tasks)) {
-        for (const t of payload.tasks) {
-          if (t && t.id) {
-            const prev = taskMap.get(t.id);
-            taskMap.set(t.id, {
-              ...(prev || {}),
-              ...t,
-              isStarred: t.isStarred !== undefined ? t.isStarred : prev?.isStarred,
-              isVaulted: t.isVaulted !== undefined ? t.isVaulted : prev?.isVaulted
-            });
-          }
+      for (const t of incomingTasks) {
+        if (t && t.id) {
+          const prev = taskMap.get(t.id);
+          taskMap.set(t.id, {
+            ...(prev || {}),
+            ...t,
+            isStarred: t.isStarred !== undefined ? t.isStarred : prev?.isStarred,
+            isVaulted: t.isVaulted !== undefined ? t.isVaulted : prev?.isVaulted,
+            blobUrl: undefined,
+            mediaBlob: undefined
+          });
         }
       }
 
-      // Merge referral invites from existing account + payload + cloud_referrals.json
+      const incomingQuota = entrySource.quotaSnapshot || {
+        coins: entrySource.coins,
+        dailyQuota: entrySource.dailyQuota,
+        rewardLog: entrySource.rewardLog,
+        referralState: entrySource.referralState,
+        vipState: entrySource.vipState
+      };
+      const existingQuota = existing.quotaSnapshot || {
+        coins: existing.coins,
+        dailyQuota: existing.dailyQuota,
+        rewardLog: existing.rewardLog,
+        referralState: existing.referralState,
+        vipState: existing.vipState
+      };
+
+      // Merge referral invites strictly for this account's own referral code
       const refMap = new Map<string, CloudReferralEntry>();
       const refStore = loadCloudReferrals();
       const candidateCodes = Array.from(
         new Set(
           [
-            payload.referralState?.myReferralCode,
-            payload.user?.referralCode,
-            existing.referralState?.myReferralCode,
+            incomingQuota?.referralState?.myReferralCode,
+            entrySource.user?.referralCode,
+            existingQuota?.referralState?.myReferralCode,
             existing.user?.referralCode
           ]
             .filter(Boolean)
@@ -3875,15 +4392,11 @@ async function startServer() {
           if (item && item.codeOrIdentifier) refMap.set(item.codeOrIdentifier, item);
         }
       }
-      if (Array.isArray(existing.referralState?.invitedUsers)) {
-        for (const item of existing.referralState.invitedUsers) {
-          if (item && item.codeOrIdentifier) refMap.set(item.codeOrIdentifier, item);
-        }
+      for (const item of existingQuota?.referralState?.invitedUsers || []) {
+        if (item && item.codeOrIdentifier) refMap.set(item.codeOrIdentifier, item);
       }
-      if (Array.isArray(payload.referralState?.invitedUsers)) {
-        for (const item of payload.referralState.invitedUsers) {
-          if (item && item.codeOrIdentifier) refMap.set(item.codeOrIdentifier, item);
-        }
+      for (const item of incomingQuota?.referralState?.invitedUsers || []) {
+        if (item && item.codeOrIdentifier) refMap.set(item.codeOrIdentifier, item);
       }
       const mergedInvites = Array.from(refMap.values()).sort((a, b) => b.timestamp - a.timestamp);
       for (const c of candidateCodes) {
@@ -3895,66 +4408,82 @@ async function startServer() {
         saveCloudReferrals(refStore);
       }
 
-      const mergedCoins =
-        typeof payload.coins === 'number'
-          ? Math.max(payload.coins, typeof existing.coins === 'number' ? existing.coins : 0)
-          : typeof existing.coins === 'number'
-          ? existing.coins
-          : 0;
+      const incomingCoins = Number(incomingQuota?.coins);
+      const existingCoins = Number(existingQuota?.coins);
+      const mergedCoins = Number.isFinite(incomingCoins)
+        ? Math.max(0, incomingCoins)
+        : Number.isFinite(existingCoins)
+        ? Math.max(0, existingCoins)
+        : 0;
+
+      const prevVipExp = Number(existingQuota?.vipState?.vipExpiry) || 0;
+      const nextVipExp = Number(incomingQuota?.vipState?.vipExpiry) || 0;
+      const mergedVipState =
+        nextVipExp >= prevVipExp
+          ? incomingQuota?.vipState || existingQuota?.vipState
+          : existingQuota?.vipState;
+
+      const mergedQuotaSnapshot = {
+        coins: mergedCoins,
+        dailyQuota: incomingQuota?.dailyQuota || existingQuota?.dailyQuota,
+        rewardLog: incomingQuota?.rewardLog || existingQuota?.rewardLog,
+        referralState: {
+          myReferralCode:
+            incomingQuota?.referralState?.myReferralCode ||
+            existingQuota?.referralState?.myReferralCode ||
+            entrySource.user?.referralCode ||
+            existing.user?.referralCode ||
+            '',
+          invitedUsers: mergedInvites,
+          appliedReferralCode:
+            incomingQuota?.referralState?.appliedReferralCode ||
+            existingQuota?.referralState?.appliedReferralCode,
+          vipUnlockedByReferral:
+            mergedInvites.length >= 3 ||
+            Boolean(incomingQuota?.referralState?.vipUnlockedByReferral) ||
+            Boolean(existingQuota?.referralState?.vipUnlockedByReferral)
+        },
+        vipState: mergedVipState
+      };
+
+      const incomingUser = entrySource.user || {};
+      const { passwordHash: _ignoredClientHash, ...safeIncomingUser } = incomingUser;
 
       const mergedEntry = {
         identifier: primaryKey,
         user: {
           ...(existing.user || {}),
-          ...(payload.user || {}),
-          passwordHash: payload.user?.passwordHash || existing.user?.passwordHash,
-          avatarUrl: payload.user?.avatarUrl || existing.user?.avatarUrl
+          ...safeIncomingUser,
+          // Always preserve authoritative server scrypt passwordHash
+          passwordHash: existing.user?.passwordHash || existing.passwordHash,
+          avatarUrl: safeIncomingUser.avatarUrl || existing.user?.avatarUrl || ''
         },
         tasks: Array.from(taskMap.values()).sort(
           (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
         ),
+        quotaSnapshot: mergedQuotaSnapshot,
         coins: mergedCoins,
-        dailyQuota: payload.dailyQuota || existing.dailyQuota,
-        rewardLog: payload.rewardLog || existing.rewardLog,
-        referralState: {
-          myReferralCode:
-            payload.referralState?.myReferralCode ||
-            existing.referralState?.myReferralCode ||
-            payload.user?.referralCode ||
-            existing.user?.referralCode,
-          invitedUsers: mergedInvites,
-          appliedReferralCode:
-            payload.referralState?.appliedReferralCode ||
-            existing.referralState?.appliedReferralCode,
-          vipUnlockedByReferral:
-            mergedInvites.length >= 3 ||
-            Boolean(payload.referralState?.vipUnlockedByReferral) ||
-            Boolean(existing.referralState?.vipUnlockedByReferral)
-        },
-        vipState:
-          (payload.vipState?.vipExpiry || 0) >= (existing.vipState?.vipExpiry || 0)
-            ? payload.vipState || existing.vipState
-            : existing.vipState,
+        dailyQuota: mergedQuotaSnapshot.dailyQuota,
+        rewardLog: mergedQuotaSnapshot.rewardLog,
+        referralState: mergedQuotaSnapshot.referralState,
+        vipState: mergedQuotaSnapshot.vipState,
         hardwareId: payload.hardwareId || existing.hardwareId,
         updatedAt: Date.now()
       };
 
+      // Strictly index ONLY under primaryKey (NEVER by generic display name!)
       accounts[primaryKey] = mergedEntry;
-      // Also index by normalized email and username if present so login by either works seamlessly
-      const emailKey = normalizeServerAccountKey(mergedEntry.user?.email);
-      const nameKey = normalizeServerAccountKey(mergedEntry.user?.name);
-      if (emailKey) accounts[emailKey] = mergedEntry;
-      if (nameKey && !nameKey.includes('مهمان') && !nameKey.includes('guest')) {
-        accounts[nameKey] = mergedEntry;
-      }
       saveCloudAccounts(accounts);
 
+      const safeVault = sanitizeVaultForClient(mergedEntry);
       return res.json({
+        ok: true,
         success: true,
-        vault: mergedEntry
+        vault: safeVault,
+        vaultEntry: safeVault
       });
     } catch (err: any) {
-      return res.status(500).json({ success: false, error: err?.message || 'Account sync failed' });
+      return res.status(500).json({ ok: false, success: false, error: err?.message || 'Account sync failed' });
     }
   });
 
@@ -3962,29 +4491,27 @@ async function startServer() {
     try {
       const rawId = String(req.query.identifier || '').trim();
       const key = normalizeServerAccountKey(rawId);
-      if (!key) {
-        return res.status(400).json({ success: false, error: 'Identifier required' });
+      if (!isValidServerEmailOrPhone(key)) {
+        return res.status(400).json({ ok: false, success: false, error: 'Valid identifier required' });
+      }
+      const authKey = verifyAuthToken(req);
+      if (!authKey || authKey !== key) {
+        return res.status(401).json({ ok: false, success: false, error: 'Authentication required' });
       }
       const accounts = loadCloudAccounts();
-      let found = accounts[key];
+      const found = findAccountStrictlyByKey(accounts, key);
       if (!found) {
-        found = Object.values(accounts).find(
-          (acc: any) =>
-            acc &&
-            (normalizeServerAccountKey(acc.user?.email) === key ||
-              normalizeServerAccountKey(acc.user?.name) === key ||
-              normalizeServerAccountKey(acc.identifier) === key)
-        );
+        return res.json({ ok: false, success: false, vault: null, vaultEntry: null });
       }
-      if (!found) {
-        return res.json({ success: false, vault: null });
-      }
+      const safeVault = sanitizeVaultForClient(found);
       return res.json({
+        ok: true,
         success: true,
-        vault: found
+        vault: safeVault,
+        vaultEntry: safeVault
       });
     } catch {
-      return res.json({ success: false, vault: null });
+      return res.json({ ok: false, success: false, vault: null, vaultEntry: null });
     }
   });
 

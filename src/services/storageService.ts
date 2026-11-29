@@ -4,7 +4,22 @@ import {
   getAccountQuotaSnapshot,
   restoreAccountQuotaSnapshot
 } from './quotaService';
-import { getApiUrl } from './platformDetector';
+import { fetchBackendApi, getApiUrl } from './platformDetector';
+
+// In-memory Bearer session token (NEVER stored in localStorage)
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthSessionToken(token: string | null): void {
+  inMemoryAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAuthSessionToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function clearAuthSessionToken(): void {
+  inMemoryAuthToken = null;
+}
 
 const STORAGE_KEYS = {
   TASKS: 'onedownload_tasks_v2',
@@ -329,7 +344,8 @@ export async function ensurePersistentStorage(): Promise<boolean> {
  * 2. Even if localStorage was cleared, any video saved in IndexedDB is restored with full metadata.
  */
 export async function hydrateTasksFromIndexedDB(
-  existingTasks: DownloadTask[]
+  existingTasks: DownloadTask[],
+  strictAccountScope = false
 ): Promise<DownloadTask[]> {
   try {
     const records = await getAllOfflineMedia();
@@ -374,7 +390,13 @@ export async function hydrateTasksFromIndexedDB(
       return task;
     });
 
-    // Also restore any IndexedDB backup task list if localStorage was cleared
+    // When hydrating a specific logged-in account, NEVER pull orphaned IDB blobs or global backups
+    // belonging to a different user's account into this account's task list!
+    if (strictAccountScope) {
+      return updatedTasks;
+    }
+
+    // Also restore any IndexedDB backup task list if localStorage was cleared (guest mode only)
     try {
       const db = await getDB();
       const tx = db.transaction(LEGACY_BLOB_STORE, 'readonly');
@@ -487,6 +509,26 @@ export function saveTasksToStorage(tasks: DownloadTask[]): void {
         tasks: sanitized,
         updatedAt: Date.now()
       });
+    })
+    .catch(() => {});
+}
+
+/**
+ * Clears ONLY the active working tasks list on logout/account switch while keeping every
+ * account's vault snapshot and IndexedDB offline media Blobs 100% intact!
+ */
+export function clearActiveTasksList(): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.TASKS, '[]');
+  } catch {
+    // ignore
+  }
+  writeNativePersistentJson(STORAGE_KEYS.TASKS, '[]');
+  getDB()
+    .then((db) => {
+      const tx = db.transaction(LEGACY_BLOB_STORE, 'readwrite');
+      const store = tx.objectStore(LEGACY_BLOB_STORE);
+      store.delete(IDB_TASKS_BACKUP_KEY);
     })
     .catch(() => {});
 }
@@ -675,11 +717,49 @@ export function normalizeAccountKey(identifier?: string): string {
     str = str.replace(new RegExp(persianDigits[i], 'g'), String(i));
     str = str.replace(new RegExp(arabicDigits[i], 'g'), String(i));
   }
+  if (str.includes('@')) {
+    return str.replace(/\s+/g, '');
+  }
   const digitsOnly = str.replace(/[\s\-()]/g, '');
-  if (/^(\+98|0098|98)?9\d{9}$/.test(digitsOnly)) {
-    return '0' + digitsOnly.replace(/^(\+98|0098|98)/, '');
+  if (/^(\+98|0098|98)?0?9\d{9}$/.test(digitsOnly)) {
+    const core = digitsOnly.replace(/^(\+98|0098|98|0)/, '');
+    return '0' + core;
+  }
+  if (/^00\d{7,15}$/.test(digitsOnly)) {
+    return '+' + digitsOnly.slice(2);
+  }
+  if (/^\+?\d{7,15}$/.test(digitsOnly)) {
+    return digitsOnly;
   }
   return str;
+}
+
+export function isValidEmailOrPhoneAccount(raw?: string): boolean {
+  const key = normalizeAccountKey(raw);
+  if (!key || key.length < 5 || key.length > 120) return false;
+  const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(key);
+  const isPhone = /^\+?\d{7,15}$/.test(key);
+  return isEmail || isPhone;
+}
+
+/**
+ * Portable deterministic local password verifier salted with the normalized email/phone
+ * (device-independent so it works seamlessly offline and across devices).
+ * Note: Server authentication uses full crypto.scryptSync + random salt.
+ */
+export function computePortableLocalPasswordHash(plain: string, identifier: string): string {
+  const key = normalizeAccountKey(identifier);
+  const salted = `OD_PORTABLE_V3::${key}::${plain}`;
+  let h1 = 0xdeadbeef ^ salted.length;
+  let h2 = 0x41c6ce57 ^ salted.length;
+  for (let i = 0; i < salted.length; i++) {
+    const ch = salted.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `odv3_${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 function mergeVaultEntries(
@@ -796,19 +876,19 @@ function mergeVaultEntries(
 export function saveAccountVaultSnapshot(session: UserSession, tasks?: DownloadTask[]): void {
   if (!session?.isLoggedIn || !session.user) return;
 
+  // Strictly key accounts ONLY by normalized email or phone — NEVER by generic display name!
   const candidateKeys = Array.from(
     new Set(
       [
         normalizeAccountKey(session.user.email),
-        normalizeAccountKey(session.user.phone),
-        normalizeAccountKey(session.user.name)
-      ].filter((k) => Boolean(k) && !isDefaultGuestName(k) && k !== 'guest@appone.ir')
+        normalizeAccountKey(session.user.phone)
+      ].filter((k) => Boolean(k) && isValidEmailOrPhoneAccount(k) && k !== 'guest@appone.ir')
     )
   );
   if (candidateKeys.length === 0) return;
   const primaryKey = candidateKeys[0];
 
-  const currentTasks = (tasks || loadTasksFromStorage()).map((t) => ({
+  const currentTasks = (tasks !== undefined ? tasks : loadTasksFromStorage()).map((t) => ({
     ...t,
     blobUrl: undefined,
     mediaBlob: undefined
@@ -835,21 +915,23 @@ export function saveAccountVaultSnapshot(session: UserSession, tasks?: DownloadT
     }
   }
 
-  const entry = mergeVaultEntries(existingEntry, {
+  const entry: AccountVaultEntry = {
     identifier: primaryKey,
     user: {
-      ...session.user
+      ...(existingEntry?.user || {}),
+      ...session.user,
+      passwordHash: session.user.passwordHash || existingEntry?.user?.passwordHash
     },
     tasks: currentTasks,
     quotaSnapshot,
     updatedAt: Date.now()
-  });
+  };
 
   for (const k of candidateKeys) {
     vaultMap[k] = { ...entry, identifier: k };
   }
 
-  // 1. Save to localStorage (isolated try/catch so QuotaExceeded never blocks IDB/Native/Cloud)
+  // 1. Save to localStorage
   const serializedMap = JSON.stringify(vaultMap);
   try {
     localStorage.setItem(ACCOUNT_VAULT_STORAGE_KEY, serializedMap);
@@ -878,27 +960,37 @@ export function saveAccountVaultSnapshot(session: UserSession, tasks?: DownloadT
     })
     .catch(() => {});
 
-  // 4. Save to Cloud Account Vault (/api/account/sync)
-  fetch(getApiUrl('/api/account/sync'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      identifier: primaryKey,
-      aliases: candidateKeys,
-      vaultEntry: entry
-    })
-  }).catch(() => {});
+  // 4. Save to Cloud Account Vault (/api/account/sync) when authenticated with Bearer token
+  const authToken = getAuthSessionToken();
+  if (authToken) {
+    const { passwordHash: _stripPw, ...safeUser } = entry.user;
+    fetchBackendApi('/api/account/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        identifier: primaryKey,
+        vaultEntry: {
+          ...entry,
+          user: safeUser
+        }
+      })
+    }).catch(() => {});
+  }
 }
 
 export async function restoreAccountVaultSnapshot(
-  identifier: string
+  identifier: string,
+  options?: { replaceQuota?: boolean; skipCloud?: boolean }
 ): Promise<AccountVaultEntry | null> {
   const key = normalizeAccountKey(identifier);
-  if (!key) return null;
+  if (!key || !isValidEmailOrPhoneAccount(key)) return null;
 
   let mergedEntry: AccountVaultEntry | null = null;
 
-  // 1. Check localStorage & Android Native File Storage map
+  // 1. Check localStorage & Android Native File Storage map strictly by email/phone key
   try {
     const rawVault =
       localStorage.getItem(ACCOUNT_VAULT_STORAGE_KEY) ||
@@ -910,9 +1002,9 @@ export async function restoreAccountVaultSnapshot(
       } else {
         const match = Object.values(vaultMap).find(
           (v) =>
+            normalizeAccountKey(v.identifier) === key ||
             normalizeAccountKey(v.user?.email) === key ||
-            normalizeAccountKey(v.user?.phone) === key ||
-            normalizeAccountKey(v.user?.name) === key
+            normalizeAccountKey(v.user?.phone) === key
         );
         if (match) mergedEntry = mergeVaultEntries(mergedEntry, match);
       }
@@ -954,32 +1046,164 @@ export async function restoreAccountVaultSnapshot(
     // ignore
   }
 
-  // 4. Check Cloud Account Vault (/api/account/restore)
-  try {
-    const res = await fetch(
-      getApiUrl(`/api/account/restore?identifier=${encodeURIComponent(key)}`)
-    );
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.ok && data.vaultEntry) {
-        mergedEntry = mergeVaultEntries(mergedEntry, data.vaultEntry as AccountVaultEntry);
+  // 4. Check Cloud Account Vault (/api/account/restore) using authenticated Bearer token
+  const authToken = getAuthSessionToken();
+  if (!options?.skipCloud && authToken) {
+    try {
+      const res = await fetchBackendApi(
+        `/api/account/restore?identifier=${encodeURIComponent(key)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${authToken}`
+          }
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const remoteVault = data?.vault || data?.vaultEntry;
+        if (data && (data.ok || data.success) && remoteVault) {
+          mergedEntry = mergeVaultEntries(mergedEntry, remoteVault as AccountVaultEntry);
+        }
       }
+    } catch {
+      // ignore offline errors
     }
-  } catch {
-    // ignore offline errors
   }
 
   if (mergedEntry?.quotaSnapshot) {
-    restoreAccountQuotaSnapshot(mergedEntry.quotaSnapshot, key);
+    restoreAccountQuotaSnapshot(mergedEntry.quotaSnapshot, key, Boolean(options?.replaceQuota));
   }
 
   return mergedEntry;
 }
 
+export interface ServerAuthResult {
+  ok: boolean;
+  offlineFallback?: boolean;
+  code?: string;
+  error?: string;
+  token?: string;
+  vault?: AccountVaultEntry | null;
+}
+
+export async function registerAccountWithServer(params: {
+  identifier: string;
+  password: string;
+  name?: string;
+  country?: string;
+  referralCode?: string;
+  hardwareId?: string;
+}): Promise<ServerAuthResult> {
+  try {
+    const res = await fetchBackendApi('/api/account/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && (data.ok || data.success)) {
+      if (data.token) setAuthSessionToken(data.token);
+      return {
+        ok: true,
+        token: data.token,
+        vault: (data.vault || data.vaultEntry || null) as AccountVaultEntry | null
+      };
+    }
+    return {
+      ok: false,
+      code: data.code || `HTTP_${res.status}`,
+      error: data.error
+    };
+  } catch {
+    return { ok: false, offlineFallback: true };
+  }
+}
+
+export async function loginAccountWithServer(params: {
+  identifier: string;
+  password: string;
+  legacyDigest?: string;
+}): Promise<ServerAuthResult> {
+  try {
+    const res = await fetchBackendApi('/api/account/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && (data.ok || data.success)) {
+      if (data.token) setAuthSessionToken(data.token);
+      return {
+        ok: true,
+        token: data.token,
+        vault: (data.vault || data.vaultEntry || null) as AccountVaultEntry | null
+      };
+    }
+    return {
+      ok: false,
+      code: data.code || `HTTP_${res.status}`,
+      error: data.error
+    };
+  } catch {
+    return { ok: false, offlineFallback: true };
+  }
+}
+
+export async function changePasswordWithServer(params: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<ServerAuthResult> {
+  const authToken = getAuthSessionToken();
+  if (!authToken) {
+    return { ok: false, offlineFallback: true };
+  }
+  try {
+    const res = await fetchBackendApi('/api/account/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify(params)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && (data.ok || data.success)) {
+      return { ok: true };
+    }
+    return { ok: false, error: data.error };
+  } catch {
+    return { ok: false, offlineFallback: true };
+  }
+}
+
+export async function resetPasswordWithServer(params: {
+  identifier: string;
+  newPassword: string;
+}): Promise<ServerAuthResult> {
+  try {
+    const res = await fetchBackendApi('/api/account/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && (data.ok || data.success)) {
+      if (data.token) setAuthSessionToken(data.token);
+      return {
+        ok: true,
+        token: data.token,
+        vault: (data.vault || data.vaultEntry || null) as AccountVaultEntry | null
+      };
+    }
+    return { ok: false, code: data.code, error: data.error };
+  } catch {
+    return { ok: false, offlineFallback: true };
+  }
+}
+
 /**
- * Logout while 100% preserving all downloaded videos, audios, and account vault data!
- * When the user logs back in with the same username/email and password, all their videos,
- * audios, coins, referrals, and VIP status are immediately restored.
+ * Logout while 100% preserving all downloaded videos, audios, and account vault data for that account,
+ * while clearing active working tasks and session so logging in with a DIFFERENT phone/email starts clean!
  */
 export async function resetUserSessionAndClearAllData(
   language: Language,
@@ -993,6 +1217,9 @@ export async function resetUserSessionAndClearAllData(
   } catch {
     // ignore
   }
+
+  clearAuthSessionToken();
+  clearActiveTasksList();
 
   const freshGuestSession: UserSession = {
     isLoggedIn: false,

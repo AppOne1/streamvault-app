@@ -15,6 +15,7 @@ import {
 } from './services/platformDetector';
 import { downloadEngine } from './services/downloadEngine';
 import {
+  clearActiveTasksList,
   clearAllIDBBlobs,
   deleteMediaBlobFromIDB,
   DEFAULT_SETTINGS,
@@ -24,6 +25,7 @@ import {
   loadSessionFromIDB,
   loadSessionFromStorage,
   loadTasksFromStorage,
+  normalizeAccountKey,
   resetUserSessionAndClearAllData,
   restoreAccountVaultSnapshot,
   saveAccountVaultSnapshot,
@@ -73,7 +75,7 @@ import {
   syncReferralFromCloud,
   verifyAppLockPinOrKeyword
 } from './services/quotaService';
-import { Download, Film, Settings, Sparkles, AlertCircle, Loader2, CheckCircle, Crown, Lock, KeyRound } from 'lucide-react';
+import { Download, Film, Sparkles, AlertCircle, Loader2, CheckCircle, Crown, Lock, KeyRound } from 'lucide-react';
 
 interface ToastNotice {
   type: 'success' | 'error' | 'info';
@@ -126,6 +128,8 @@ export default function App() {
         .map((t) => t.id)
     )
   );
+  const activeAccountKeyRef = React.useRef<string>('');
+  const isSwitchingAccountRef = React.useRef<boolean>(false);
 
   const isOnline = useOnlineStatus();
   const {
@@ -189,25 +193,26 @@ export default function App() {
     }
   }, [activePlayerTask]);
 
-  // Request Persistent Storage (navigator.storage.persist()) & hydrate completed downloads from IndexedDB on startup
+  // Request Persistent Storage (navigator.storage.persist()) & hydrate completed downloads on startup
   useEffect(() => {
     ensurePersistentStorage();
-    hydrateTasksFromIndexedDB(loadTasksFromStorage()).then((hydrated) => {
-      if (hydrated && hydrated.length > 0) {
-        hydrated.forEach((t) => {
-          if (t.status === 'completed') {
-            completedToastIdsRef.current.add(t.id);
-          }
-        });
-        setTasks(hydrated);
-      }
-    });
-
-    if (!userSession.isLoggedIn) {
+    const initialSession = loadSessionFromStorage();
+    if (!initialSession.isLoggedIn) {
       loadSessionFromIDB().then((idbSession) => {
         if (idbSession && idbSession.isLoggedIn) {
           setUserSession(idbSession);
           setIsAuthModalOpen(false);
+        } else {
+          hydrateTasksFromIndexedDB(loadTasksFromStorage(), false).then((hydrated) => {
+            if (hydrated && hydrated.length > 0) {
+              hydrated.forEach((t) => {
+                if (t.status === 'completed') {
+                  completedToastIdsRef.current.add(t.id);
+                }
+              });
+              setTasks(hydrated);
+            }
+          });
         }
       });
     }
@@ -233,58 +238,50 @@ export default function App() {
 
   useEffect(() => {
     saveSessionToStorage(userSession);
-    if (userSession.isLoggedIn && (userSession.user.email || userSession.user.phone || userSession.user.name)) {
-      const accountKey = userSession.user.email || userSession.user.phone || userSession.user.name;
+    const rawAccountKey = userSession.isLoggedIn
+      ? userSession.user.email || userSession.user.phone || ''
+      : '';
+    const accountKey = normalizeAccountKey(rawAccountKey);
+
+    if (userSession.isLoggedIn && accountKey) {
+      const isNewOrSwitchedAccount = activeAccountKeyRef.current !== accountKey;
+      activeAccountKeyRef.current = accountKey;
+
       const syncedQuota = syncAccountVipAndReferral(accountKey);
       setQuotaInfo(syncedQuota);
       setCoinsBalance(getCoinsBalance());
 
-      // Restore account's saved tasks & hydrate from IndexedDB so no video/audio/saved item is ever lost on re-login
-      restoreAccountVaultSnapshot(accountKey).then((vault) => {
-        if (vault?.quotaSnapshot) {
-          setQuotaInfo(getDailyQuota());
-          setCoinsBalance(getCoinsBalance());
-        }
-        const currentStored = loadTasksFromStorage();
-        const combinedMap = new Map<string, DownloadTask>();
-        if (vault?.tasks) {
-          vault.tasks.forEach((t) => {
-            if (t && t.id) combinedMap.set(t.id, t);
+      if (isNewOrSwitchedAccount) {
+        isSwitchingAccountRef.current = true;
+        // Strictly restore ONLY this account's saved tasks & quota (NEVER merge another account's tasks!)
+        restoreAccountVaultSnapshot(accountKey, { replaceQuota: true })
+          .then(async (vault) => {
+            if (activeAccountKeyRef.current !== accountKey) return;
+            setQuotaInfo(getDailyQuota());
+            setCoinsBalance(getCoinsBalance());
+
+            const vaultTasks = Array.isArray(vault?.tasks) ? vault.tasks : [];
+            const hydrated = await hydrateTasksFromIndexedDB(vaultTasks, true);
+            if (activeAccountKeyRef.current !== accountKey) return;
+
+            completedToastIdsRef.current = new Set(
+              hydrated.filter((t) => t.status === 'completed').map((t) => t.id)
+            );
+            setTasks(hydrated);
+            saveTasksToStorage(hydrated);
+            saveAccountVaultSnapshot(userSession, hydrated);
+          })
+          .finally(() => {
+            isSwitchingAccountRef.current = false;
           });
-        }
-        currentStored.forEach((t) => {
-          if (t && t.id) {
-            const prev = combinedMap.get(t.id);
-            combinedMap.set(t.id, {
-              ...(prev || {}),
-              ...t,
-              isStarred: Boolean(t.isStarred || prev?.isStarred),
-              isVaulted: Boolean(t.isVaulted || prev?.isVaulted)
-            });
-          }
-        });
-        tasks.forEach((t) => {
-          if (t && t.id) {
-            const prev = combinedMap.get(t.id);
-            combinedMap.set(t.id, {
-              ...(prev || {}),
-              ...t,
-              isStarred: Boolean(t.isStarred || prev?.isStarred),
-              isVaulted: Boolean(t.isVaulted || prev?.isVaulted)
-            });
-          }
-        });
-        const mergedList = Array.from(combinedMap.values());
-        hydrateTasksFromIndexedDB(mergedList).then((hydrated) => {
-          setTasks(hydrated);
-          saveTasksToStorage(hydrated);
-          saveAccountVaultSnapshot(userSession, hydrated);
-        });
-      });
+      }
+    } else if (!userSession.isLoggedIn) {
+      activeAccountKeyRef.current = '';
     }
   }, [userSession]);
 
   useEffect(() => {
+    if (isSwitchingAccountRef.current) return;
     saveTasksToStorage(tasks);
     if (userSession.isLoggedIn) {
       saveAccountVaultSnapshot(userSession, tasks);
@@ -846,27 +843,34 @@ export default function App() {
   };
 
   /**
-   * Logout while 100% preserving all downloaded videos, audios, and account vault data!
-   * When the user logs back in with the same username/email and password, all their videos,
-   * audios, coins, referrals, and VIP status are immediately restored.
+   * Logout while 100% preserving all downloaded videos, audios, and account vault data for this account,
+   * while clearing active working state so logging into a DIFFERENT phone/email starts completely isolated.
    */
   const handleCompleteLogout = async (keepModalOpen = true) => {
-    if (userSession.isLoggedIn) {
-      saveAccountVaultSnapshot(userSession, tasks);
+    const outgoingTasks = tasks;
+    isSwitchingAccountRef.current = true;
+    try {
+      if (userSession.isLoggedIn) {
+        saveAccountVaultSnapshot(userSession, outgoingTasks);
+      }
+      activeAccountKeyRef.current = '';
+      setTasks([]);
+      clearActiveTasksList();
+      setParsedMedia(null);
+      setActivePlayerTask(null);
+      setInputUrl('');
+      setCustomFileName('');
+      setScheduledTime('');
+      resetUserAccountAndQuotaToGuest();
+      setQuotaInfo(getDailyQuota());
+      setCoinsBalance(getCoinsBalance());
+      setActiveTab('downloader');
+      setIsAuthModalOpen(keepModalOpen);
+      const freshGuest = await resetUserSessionAndClearAllData(settings.language, outgoingTasks);
+      setUserSession(freshGuest);
+    } finally {
+      isSwitchingAccountRef.current = false;
     }
-    saveTasksToStorage(tasks);
-    setParsedMedia(null);
-    setActivePlayerTask(null);
-    setInputUrl('');
-    setCustomFileName('');
-    setScheduledTime('');
-    resetUserAccountAndQuotaToGuest();
-    setQuotaInfo(getDailyQuota());
-    setCoinsBalance(getCoinsBalance());
-    setActiveTab('downloader');
-    setIsAuthModalOpen(keepModalOpen);
-    const freshGuest = await resetUserSessionAndClearAllData(settings.language, tasks);
-    setUserSession(freshGuest);
   };
 
   const handleUnlockAppSubmit = (e: React.FormEvent) => {
@@ -989,12 +993,16 @@ export default function App() {
         quotaInfo={quotaInfo}
         coinsBalance={coinsBalance}
         isInstallable={isInstallable}
+        activeTab={activeTab}
         onToggleTheme={handleToggleTheme}
         onToggleLanguage={handleToggleLanguage}
         onTriggerInstall={triggerInstall}
         onOpenInstallGuide={() => setShowIOSModal(true)}
         onOpenAuth={() => setIsAuthModalOpen(true)}
         onOpenUpgrade={() => setIsUpgradeModalOpen(true)}
+        onOpenSettings={() =>
+          setActiveTab((prev) => (prev === 'settings' ? 'downloader' : 'settings'))
+        }
         onOpenShare={handleDirectShareApp}
       />
 
@@ -1047,18 +1055,6 @@ export default function App() {
                   {completedLibraryCount}
                 </span>
               )}
-            </button>
-
-            <button
-              onClick={() => setActiveTab('settings')}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all ${
-                activeTab === 'settings'
-                  ? 'btn-3d-primary bg-indigo-600 text-white'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-              <span>{t.tabSettings}</span>
             </button>
 
             {/* Daily Quota quick badge on desktop */}
@@ -1218,19 +1214,6 @@ export default function App() {
           <span className="truncate max-w-[78px]">
             {isFa ? 'پوشه دانلودها' : isAr ? 'المجلدات' : 'Library'}
           </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('settings')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-black transition-all duration-150 ${
-            activeTab === 'settings'
-              ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-t border-white/25 shadow-[0_3px_0_rgb(76,29,149)] -translate-y-0.5'
-              : 'text-slate-500 dark:text-slate-400 active:translate-y-[2px]'
-          }`}
-        >
-          <Settings className="w-4 h-4" />
-          <span className="truncate max-w-[68px]">{t.tabSettings}</span>
         </button>
       </nav>
 

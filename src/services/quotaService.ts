@@ -518,7 +518,7 @@ export function getRewardStatus(): RewardStatus {
         sharedToday = Boolean(data.sharedToday);
       }
     }
-    // Also check active account record & device daily ledger so logout/re-login never resets daily check-in
+    // For logged-in accounts read strictly from that account's record; use device daily ledger only in guest mode
     const activeId = getActiveAccountIdentifier();
     if (activeId) {
       const map = loadAccountVipMap();
@@ -526,12 +526,13 @@ export function getRewardStatus(): RewardStatus {
       if (accReward && accReward.dateKey === todayKey && accReward.checkedInToday) {
         checkedInToday = true;
       }
-    }
-    const devRaw = readPersistentItem(DEVICE_DAILY_LEDGER_KEY);
-    if (devRaw) {
-      const devData = JSON.parse(devRaw);
-      if (devData && devData.dateKey === todayKey && devData.checkedInToday) {
-        checkedInToday = true;
+    } else {
+      const devRaw = readPersistentItem(DEVICE_DAILY_LEDGER_KEY);
+      if (devRaw) {
+        const devData = JSON.parse(devRaw);
+        if (devData && devData.dateKey === todayKey && devData.checkedInToday) {
+          checkedInToday = true;
+        }
       }
     }
   } catch {
@@ -743,10 +744,8 @@ export function getMyReferralCode(): string {
         writeCookieValue(MY_RANDOM_REF_CODE_KEY, map[activeAccount].referralCode);
         return map[activeAccount].referralCode;
       }
-      const chosenCode =
-        existingFixed && /^OD-[A-Z0-9]{8}$/.test(existingFixed)
-          ? existingFixed
-          : generateDeterministicRefCode(`ACCOUNT::${activeAccount}`);
+      // Strictly deterministic per-account referral code so different phone/email accounts never share a code
+      const chosenCode = generateDeterministicRefCode(`ACCOUNT::${activeAccount}`);
       map[activeAccount] = {
         ...(map[activeAccount] || {}),
         identifier: activeAccount,
@@ -755,7 +754,7 @@ export function getMyReferralCode(): string {
         vipExpiry: map[activeAccount]?.vipExpiry || 0,
         planName: map[activeAccount]?.planName || 'Free',
         referralCode: chosenCode,
-        coins: map[activeAccount]?.coins ?? getCoinsBalance(),
+        coins: map[activeAccount]?.coins ?? 0,
         appliedReferralCode: map[activeAccount]?.appliedReferralCode,
         updatedAt: Date.now()
       };
@@ -1596,16 +1595,6 @@ export function getDailyQuota(): QuotaInfo {
       }
     }
 
-    // Also reconcile with permanent device daily ledger & active account record so logout never resets used count
-    const ledgerRaw = readPersistentItem(DEVICE_DAILY_LEDGER_KEY);
-    if (ledgerRaw) {
-      const ledger = JSON.parse(ledgerRaw);
-      if (ledger && ledger.dateKey === todayKey) {
-        usedToday = Math.max(usedToday, Number(ledger.usedCount) || 0);
-        bonusDownloadsToday = Math.max(bonusDownloadsToday, Number(ledger.bonusDownloads) || 0);
-      }
-    }
-
     const activeId = getActiveAccountIdentifier();
     if (activeId) {
       const rawMap = readPersistentItem(ACCOUNT_VIP_MAP_KEY);
@@ -1618,6 +1607,16 @@ export function getDailyQuota(): QuotaInfo {
             bonusDownloadsToday,
             Number(rec.dailyQuota.bonusDownloads) || 0
           );
+        }
+      }
+    } else {
+      // Device daily ledger applies strictly to guest mode so Account A's usage never bleeds into Account B
+      const ledgerRaw = readPersistentItem(DEVICE_DAILY_LEDGER_KEY);
+      if (ledgerRaw) {
+        const ledger = JSON.parse(ledgerRaw);
+        if (ledger && ledger.dateKey === todayKey) {
+          usedToday = Math.max(usedToday, Number(ledger.usedCount) || 0);
+          bonusDownloadsToday = Math.max(bonusDownloadsToday, Number(ledger.bonusDownloads) || 0);
         }
       }
     }
@@ -1973,12 +1972,55 @@ export function getAccountQuotaSnapshot(accountIdentifier?: string): AccountQuot
 }
 
 /**
- * Restores an AccountQuotaSnapshot when a user logs back in, merging coins, daily quota,
- * daily check-in reward log, referrals, and VIP subscription without losing any progress.
+ * Clears ONLY the active working quota/coins/referral/VIP keys when switching accounts or logging out.
+ * Never touches `ACCOUNT_VIP_MAP_KEY`, so every account's saved record stays 100% intact for re-login!
+ */
+function clearActiveWorkingQuotaKeys(): void {
+  const keysToClear = [
+    COINS_STORAGE_KEY,
+    QUOTA_STORAGE_KEY,
+    REWARD_LOG_STORAGE_KEY,
+    REFERRAL_STORAGE_KEY,
+    LEGACY_REFERRAL_STORAGE_KEY,
+    PRO_STORAGE_KEY,
+    MY_RANDOM_REF_CODE_KEY,
+    LEGACY_REF_CODE_KEY,
+    VIP_REQUEST_STORAGE_KEY,
+    'od_vip_active',
+    'od_vip_plan',
+    'od_vip_expiry'
+  ];
+  for (const k of keysToClear) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      // ignore
+    }
+    try {
+      writePersistentItem(k, '');
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    writeCookieValue('od_vip_expiry_cookie', '');
+    writeCookieValue('od_vip_plan_cookie', '');
+    writeCookieValue('od_fixed_referral_cookie', '');
+    writeCookieValue(MY_RANDOM_REF_CODE_KEY, '');
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Restores an AccountQuotaSnapshot when a user logs in.
+ * When `replaceExisting` is true (account switch / login), replaces working state cleanly with this account's exact values
+ * so no coins, referrals, quota, or VIP ever bleed across different accounts.
  */
 export function restoreAccountQuotaSnapshot(
   snapshot?: AccountQuotaSnapshot | null,
-  accountIdentifier?: string
+  accountIdentifier?: string,
+  replaceExisting = false
 ): void {
   const cleanId = normalizeAccountIdentifier(accountIdentifier) || getActiveAccountIdentifier();
   if (cleanId && cleanId !== 'guest@appone.ir') {
@@ -1989,14 +2031,14 @@ export function restoreAccountQuotaSnapshot(
   try {
     const todayKey = getTodayKey();
 
-    // 1. Restore Coins (keep highest)
-    const currentCoins = getCoinsBalance();
-    const mergedCoins = Math.max(currentCoins, Number(snapshot.coins) || 0);
-    writePersistentItem(COINS_STORAGE_KEY, String(mergedCoins));
+    // 1. Restore Coins
+    const snapCoins = Math.max(0, Number(snapshot.coins) || 0);
+    const finalCoins = replaceExisting ? snapCoins : Math.max(getCoinsBalance(), snapCoins);
+    writePersistentItem(COINS_STORAGE_KEY, String(finalCoins));
 
     // 2. Restore Daily Quota
     if (snapshot.dailyQuota && snapshot.dailyQuota.dateKey === todayKey) {
-      const currentQuota = getDailyQuota();
+      const currentQuota = replaceExisting ? { usedToday: 0, bonusDownloadsToday: 0 } : getDailyQuota();
       const mergedQuota: DailyQuotaRecord = {
         dateKey: todayKey,
         usedCount: Math.max(currentQuota.usedToday, Number(snapshot.dailyQuota.usedCount) || 0),
@@ -2007,20 +2049,23 @@ export function restoreAccountQuotaSnapshot(
         updatedAt: Date.now()
       };
       writePersistentItem(QUOTA_STORAGE_KEY, JSON.stringify(mergedQuota));
-      const devRaw = readPersistentItem(DEVICE_DAILY_LEDGER_KEY);
-      const devLedger = devRaw ? JSON.parse(devRaw) : {};
+    } else if (replaceExisting) {
       writePersistentItem(
-        DEVICE_DAILY_LEDGER_KEY,
+        QUOTA_STORAGE_KEY,
         JSON.stringify({
-          ...(devLedger.dateKey === todayKey ? devLedger : {}),
-          ...mergedQuota
+          dateKey: todayKey,
+          usedCount: 0,
+          bonusDownloads: 0,
+          updatedAt: Date.now()
         })
       );
     }
 
     // 3. Restore Daily Check-in Reward Log
     if (snapshot.rewardLog && snapshot.rewardLog.dateKey === todayKey) {
-      const currentStatus = getRewardStatus();
+      const currentStatus = replaceExisting
+        ? { checkedInToday: false, watchedAdsToday: 0, sharedToday: false }
+        : getRewardStatus();
       const mergedLog: DailyRewardLogRecord = {
         dateKey: todayKey,
         checkedInToday: Boolean(currentStatus.checkedInToday || snapshot.rewardLog.checkedInToday),
@@ -2031,34 +2076,42 @@ export function restoreAccountQuotaSnapshot(
         sharedToday: Boolean(currentStatus.sharedToday || snapshot.rewardLog.sharedToday)
       };
       writePersistentItem(REWARD_LOG_STORAGE_KEY, JSON.stringify(mergedLog));
-      const devRaw = readPersistentItem(DEVICE_DAILY_LEDGER_KEY);
-      const devLedger = devRaw ? JSON.parse(devRaw) : {};
+    } else if (replaceExisting) {
       writePersistentItem(
-        DEVICE_DAILY_LEDGER_KEY,
+        REWARD_LOG_STORAGE_KEY,
         JSON.stringify({
-          ...(devLedger.dateKey === todayKey ? devLedger : {}),
           dateKey: todayKey,
-          checkedInToday: mergedLog.checkedInToday
+          checkedInToday: false,
+          watchedAdsToday: 0,
+          sharedToday: false
         })
       );
     }
 
-    // 4. Restore Referrals & Invites
-    const currentRef = getReferralInfo();
+    // 4. Restore Referrals & Invites strictly for this account
     const inviteMap = new Map<string, InvitedReferralRecord>();
-    for (const inv of currentRef.invitedUsers || []) {
-      if (inv && inv.id) inviteMap.set(inv.id, inv);
+    if (!replaceExisting) {
+      const currentRef = getReferralInfo();
+      for (const inv of currentRef.invitedUsers || []) {
+        if (inv && inv.id) inviteMap.set(inv.id, inv);
+      }
     }
     for (const inv of snapshot.referralState?.invitedUsers || []) {
       if (inv && inv.id) inviteMap.set(inv.id, inv);
     }
     const mergedInvites = Array.from(inviteMap.values());
-    const mergedApplied =
-      currentRef.appliedReferralCode || snapshot.referralState?.appliedReferralCode;
-    const mergedRefCode = snapshot.referralState?.myReferralCode || currentRef.myReferralCode;
+    const mergedApplied = snapshot.referralState?.appliedReferralCode;
+    const deterministicRef = cleanId
+      ? generateDeterministicRefCode(`ACCOUNT::${cleanId}`)
+      : getMyReferralCode();
+    const mergedRefCode =
+      snapshot.referralState?.myReferralCode && /^OD-[A-Z0-9]{8}$/.test(snapshot.referralState.myReferralCode)
+        ? snapshot.referralState.myReferralCode
+        : deterministicRef;
     if (mergedRefCode) {
       writePersistentItem(MY_RANDOM_REF_CODE_KEY, mergedRefCode);
       writeCookieValue('od_fixed_referral_cookie', mergedRefCode);
+      writeCookieValue(MY_RANDOM_REF_CODE_KEY, mergedRefCode);
     }
     writePersistentItem(
       REFERRAL_STORAGE_KEY,
@@ -2070,34 +2123,41 @@ export function restoreAccountQuotaSnapshot(
       })
     );
 
-    // 5. Restore VIP if active
-    const currentExpiry = Number(readPersistentItem('od_vip_expiry') || '0');
+    // 5. Restore VIP strictly for this account
+    const currentExpiry = replaceExisting ? 0 : Number(readPersistentItem('od_vip_expiry') || '0');
     const snapVipExpiry = Number(snapshot.vipState?.vipExpiry) || 0;
     const snapVipPlan = snapshot.vipState?.vipPlan || '1';
     const snapPlanName = snapshot.vipState?.planName || 'اشتراک VIP Pro';
-    if (snapVipExpiry > Date.now() && snapVipExpiry >= currentExpiry) {
+    const finalExpiry = Math.max(snapVipExpiry, currentExpiry);
+    if (finalExpiry > Date.now()) {
       writePersistentItem('od_vip_active', 'true');
       writePersistentItem('od_vip_plan', snapVipPlan);
-      writePersistentItem('od_vip_expiry', String(snapVipExpiry));
+      writePersistentItem('od_vip_expiry', String(finalExpiry));
       writePersistentItem(
         PRO_STORAGE_KEY,
         JSON.stringify({
           isActive: true,
           planId: snapVipPlan === '12' ? 'yearly' : snapVipPlan === '3' ? 'quarterly' : 'monthly',
           planName: snapPlanName,
-          expiry: snapVipExpiry,
+          expiry: finalExpiry,
           activatedAt: Date.now()
         })
       );
-      writeCookieValue('od_vip_expiry_cookie', String(snapVipExpiry));
+      writeCookieValue('od_vip_expiry_cookie', String(finalExpiry));
       writeCookieValue('od_vip_plan_cookie', snapVipPlan);
+    } else if (replaceExisting) {
+      writePersistentItem('od_vip_active', '');
+      writePersistentItem('od_vip_plan', '');
+      writePersistentItem('od_vip_expiry', '0');
+      writePersistentItem(PRO_STORAGE_KEY, '');
+      writeCookieValue('od_vip_expiry_cookie', '');
+      writeCookieValue('od_vip_plan_cookie', '');
     }
 
-    // 6. Persist into ACCOUNT_VIP_MAP_KEY
+    // 6. Persist into ACCOUNT_VIP_MAP_KEY strictly under cleanId
     if (cleanId && cleanId !== 'guest@appone.ir') {
       const rawMap = readPersistentItem(ACCOUNT_VIP_MAP_KEY);
       const map: Record<string, AccountVipRecord> = rawMap ? JSON.parse(rawMap) : {};
-      const finalExpiry = Math.max(snapVipExpiry, currentExpiry);
       map[cleanId] = {
         ...(map[cleanId] || {}),
         identifier: cleanId,
@@ -2108,7 +2168,7 @@ export function restoreAccountQuotaSnapshot(
         referralCode: mergedRefCode,
         appliedReferralCode: mergedApplied,
         invitedUsers: mergedInvites,
-        coins: mergedCoins,
+        coins: finalCoins,
         dailyQuota: snapshot.dailyQuota,
         rewardLog: snapshot.rewardLog,
         updatedAt: Date.now()
@@ -2123,17 +2183,54 @@ export function restoreAccountQuotaSnapshot(
 
 /**
  * Synchronizes VIP subscription status, coins, daily quota, daily check-in, and fixed referral code
- * with the logged-in user's account (email or mobile number) so logging out, refreshing, or re-logging in
- * with the same email/phone immediately restores the exact state.
+ * strictly for `accountIdentifier`. Switching to a new/different account resets active working keys
+ * and loads ONLY that account's isolated state (never leaking a previous user's coins/VIP/referrals).
  */
 export function syncAccountVipAndReferral(accountIdentifier?: string): QuotaInfo {
   try {
     const cleanId = normalizeAccountIdentifier(accountIdentifier);
     if (cleanId && cleanId !== 'guest@appone.ir') {
+      const previousActiveId = getActiveAccountIdentifier();
+      const isAccountSwitch = previousActiveId !== cleanId;
+
+      if (isAccountSwitch) {
+        // Persist outgoing account's latest state before switching
+        if (previousActiveId && previousActiveId !== 'guest@appone.ir') {
+          try {
+            const prevSnap = getAccountQuotaSnapshot(previousActiveId);
+            const rawPrevMap = readPersistentItem(ACCOUNT_VIP_MAP_KEY);
+            const prevMap: Record<string, AccountVipRecord> = rawPrevMap ? JSON.parse(rawPrevMap) : {};
+            prevMap[previousActiveId] = {
+              ...(prevMap[previousActiveId] || {}),
+              identifier: previousActiveId,
+              vipActive: Boolean(prevSnap.vipState?.vipActive),
+              vipExpiry: prevSnap.vipState?.vipExpiry || 0,
+              vipPlan: prevSnap.vipState?.vipPlan || '1',
+              planName: prevSnap.vipState?.planName || '',
+              referralCode: prevSnap.referralState?.myReferralCode || generateDeterministicRefCode(`ACCOUNT::${previousActiveId}`),
+              appliedReferralCode: prevSnap.referralState?.appliedReferralCode,
+              invitedUsers: prevSnap.referralState?.invitedUsers || [],
+              coins: prevSnap.coins,
+              dailyQuota: prevSnap.dailyQuota,
+              rewardLog: prevSnap.rewardLog,
+              updatedAt: Date.now()
+            };
+            writePersistentItem(ACCOUNT_VIP_MAP_KEY, JSON.stringify(prevMap));
+          } catch {
+            // ignore
+          }
+        }
+        clearActiveWorkingQuotaKeys();
+      }
+
       writePersistentItem(ACTIVE_ACCOUNT_ID_KEY, cleanId);
       const rawMap = readPersistentItem(ACCOUNT_VIP_MAP_KEY);
       const map: Record<string, AccountVipRecord> = rawMap ? JSON.parse(rawMap) : {};
       const existingRecord = map[cleanId];
+      const accountRefCode =
+        existingRecord?.referralCode && /^OD-[A-Z0-9]{8}$/.test(existingRecord.referralCode)
+          ? existingRecord.referralCode
+          : generateDeterministicRefCode(`ACCOUNT::${cleanId}`);
 
       if (existingRecord) {
         restoreAccountQuotaSnapshot(
@@ -2142,7 +2239,7 @@ export function syncAccountVipAndReferral(accountIdentifier?: string): QuotaInfo
             dailyQuota: existingRecord.dailyQuota,
             rewardLog: existingRecord.rewardLog,
             referralState: {
-              myReferralCode: existingRecord.referralCode || getMyReferralCode(),
+              myReferralCode: accountRefCode,
               invitedUsers: existingRecord.invitedUsers || [],
               appliedReferralCode: existingRecord.appliedReferralCode,
               vipUnlockedByReferral: (existingRecord.invitedUsers || []).length >= 3
@@ -2154,22 +2251,42 @@ export function syncAccountVipAndReferral(accountIdentifier?: string): QuotaInfo
               planName: existingRecord.planName || ''
             }
           },
-          cleanId
+          cleanId,
+          isAccountSwitch
+        );
+      } else {
+        // Brand-new account: initialize clean zero-state isolated from any previous account
+        restoreAccountQuotaSnapshot(
+          {
+            coins: 0,
+            dailyQuota: {
+              dateKey: getTodayKey(),
+              usedCount: 0,
+              bonusDownloads: 0,
+              updatedAt: Date.now()
+            },
+            rewardLog: {
+              dateKey: getTodayKey(),
+              checkedInToday: false,
+              watchedAdsToday: 0,
+              sharedToday: false
+            },
+            referralState: {
+              myReferralCode: accountRefCode,
+              invitedUsers: [],
+              vipUnlockedByReferral: false
+            },
+            vipState: {
+              vipActive: false,
+              vipPlan: '1',
+              vipExpiry: 0,
+              planName: ''
+            }
+          },
+          cleanId,
+          true
         );
       }
-
-      const currentExpiry = Number(readPersistentItem('od_vip_expiry') || '0');
-      const currentPlan = readPersistentItem('od_vip_plan') || '1';
-      saveVipRecordForCurrentAccount(
-        currentExpiry,
-        currentPlan,
-        currentPlan === '12'
-          ? 'اشتراک VIP یک‌ساله (۱۲ ماهه)'
-          : currentPlan === '3'
-          ? 'اشتراک VIP سه‌ماهه (۹۰ روزه)'
-          : 'اشتراک VIP یک‌ماهه (۳۰ روزه)',
-        cleanId
-      );
     }
   } catch {
     // ignore
@@ -2182,8 +2299,10 @@ export function syncAccountVipAndReferral(accountIdentifier?: string): QuotaInfo
 }
 
 /**
- * Preserves the user's account state on logout without wiping daily quota, daily check-in reward,
- * coins, referrals, or VIP subscription!
+ * Saves the outgoing logged-in account's full state into `ACCOUNT_VIP_MAP_KEY[activeId]`
+ * and clears active working keys so logging in with a DIFFERENT phone/email never inherits
+ * the previous account's coins, quota, referrals, or VIP — while logging back into the SAME
+ * account restores 100% of its data.
  */
 export function resetUserAccountAndQuotaToGuest(): void {
   try {
@@ -2202,7 +2321,9 @@ export function resetUserAccountAndQuotaToGuest(): void {
         vipExpiry: finalExpiry,
         vipPlan: snapshot.vipState?.vipPlan || currentPlan,
         planName: snapshot.vipState?.planName || '',
-        referralCode: snapshot.referralState?.myReferralCode || getMyReferralCode(),
+        referralCode:
+          snapshot.referralState?.myReferralCode ||
+          generateDeterministicRefCode(`ACCOUNT::${activeId}`),
         appliedReferralCode: snapshot.referralState?.appliedReferralCode,
         invitedUsers: snapshot.referralState?.invitedUsers || [],
         coins: snapshot.coins,
@@ -2212,11 +2333,9 @@ export function resetUserAccountAndQuotaToGuest(): void {
       };
       writePersistentItem(ACCOUNT_VIP_MAP_KEY, JSON.stringify(map));
     }
-    // IMPORTANT: Do NOT remove QUOTA_STORAGE_KEY, REWARD_LOG_STORAGE_KEY, or COINS_STORAGE_KEY on logout!
-    // Keeping them intact ensures daily check-in (+2 coins), 3 daily free downloads, and referrals
-    // never reset ("رو هوا نباشد") when switching or logging out/in.
-    localStorage.removeItem(VIP_REQUEST_STORAGE_KEY);
+    clearActiveWorkingQuotaKeys();
     localStorage.removeItem(ACTIVE_ACCOUNT_ID_KEY);
+    writePersistentItem(ACTIVE_ACCOUNT_ID_KEY, '');
   } catch {
     // ignore storage errors
   }

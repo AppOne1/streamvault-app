@@ -285,45 +285,32 @@ export function detectPlatform(url: string): PlatformId {
 }
 
 /**
- * Checks whether a URL belongs to a supported video/music platform or is a direct media file link.
- * Used to block unsupported general websites with the «این پلتفرم پشتیبانی نمی‌شود» warning.
+ * Checks whether a URL is a valid public HTTP/HTTPS media or platform link.
+ * Accepts links from ALL public video/audio platforms, social networks, and direct media URLs,
+ * while blocking invalid or private/local network addresses.
  */
 export function isSupportedMediaUrl(url: string): boolean {
   if (!isValidHttpUrl(url)) return false;
-  const lower = url.toLowerCase().trim();
-
-  if (detectPlatform(lower) !== 'generic') return true;
-
-  if (
-    /\.(mp4|mp3|m4a|webm|mkv|mov|wav|ogg|aac|flac|m3u8)(\?.*|#.*)?$/i.test(lower)
-  ) {
+  try {
+    const parsed = new URL(url.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.endsWith('.local')
+    ) {
+      return false;
+    }
     return true;
+  } catch {
+    return false;
   }
-
-  const extraSupportedHosts = [
-    'reddit.com',
-    'redd.it',
-    'dailymotion.com',
-    'dai.ly',
-    'twitch.tv',
-    'bilibili.com',
-    'rumble.com',
-    'threads.net',
-    'snapchat.com',
-    't.me',
-    'telegram.me',
-    'linkedin.com',
-    'namasha.com',
-    'tamasha.com',
-    'telewebion.com',
-    'cdninstagram.com',
-    'fbcdn.net',
-    'tiktokcdn.com',
-    'googlevideo.com',
-    'aparat.com'
-  ];
-
-  return extraSupportedHosts.some((host) => lower.includes(host));
 }
 
 export function formatBytes(bytes: number): string {
@@ -1100,9 +1087,30 @@ export async function parseMediaUrl(url: string): Promise<ParsedMediaInfo> {
     }
   }
 
-  // 3. Instagram, Facebook & YouTube Native APK / Fallback Resolver via SaveVideo API (CapacitorHttp)
+  // 3. Universal & Social Media Resolver via SaveVideo API (handles Instagram, Facebook, YouTube, Vimeo, SoundCloud, Pinterest, Reddit, Dailymotion, Twitch, etc.)
+  const isDirectFileLink = /\.(mp4|mp3|m4a|webm|mkv|mov|wav|ogg|aac|flac)(\?.*|#.*)?$/i.test(cleanUrl);
+  if (isDirectFileLink && !directVideoUrl) {
+    const extMatch = cleanUrl.match(/\.(mp4|mp3|m4a|webm|mkv|mov|wav|ogg|aac|flac)(?:\?|#|$)/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
+    const proxiedDirect = isCapacitorOrNative()
+      ? wrapWithNativeLocalProxy(cleanUrl)
+      : getApiUrl(`/api/media/proxy-stream?url=${encodeURIComponent(cleanUrl)}&ext=${ext}&title=${encodeURIComponent(resolvedTitle)}`);
+    directVideoUrl = proxiedDirect;
+    directAudioUrl = proxiedDirect;
+    formatsMap = {
+      '1080': proxiedDirect,
+      '720': proxiedDirect,
+      '480': proxiedDirect,
+      '360': proxiedDirect
+    };
+  }
+
   if (
-    (platform === 'instagram' || platform === 'facebook' || platform === 'youtube') &&
+    !isDirectFileLink &&
+    (platform === 'instagram' ||
+      platform === 'facebook' ||
+      platform === 'youtube' ||
+      (!directVideoUrl && platform !== 'aparat' && platform !== 'tiktok' && platform !== 'twitter')) &&
     (!directVideoUrl || isCapacitorOrNative())
   ) {
     const svInfo = await probeViaSaveVideoClientSide(cleanUrl, platform);

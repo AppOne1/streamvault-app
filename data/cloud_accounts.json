@@ -1,0 +1,93 @@
+{
+  "alavipoco@gmail.com": {
+    "identifier": "alavipoco@gmail.com",
+    "user": {},
+    "tasks": [],
+    "coins": 0,
+    "referralState": {
+      "invitedUsers": [],
+      "vipUnlockedByReferral": false
+    },
+    "updatedAt": 1795912939163
+  },
+  "09120001199": {
+    "identifier": "09120001199",
+    "user": {
+      "id": "user-116ccf936db6",
+      "name": "09120001199",
+      "email": "09120001199",
+      "phone": "09120001199",
+      "country": "IR",
+      "passwordHash": "scrypt$9d21b26d0ab14b6076f2a307b9836e84$7ee5e22bc9c59e3208eeb1f1d607c0cf063d0b897210b6e9396726db2a06359c536106a47aaea238037b5149c40e9b6d55ef156abeb97c85722d29159ac5a31c",
+      "avatarUrl": "",
+      "plan": "Free",
+      "quotaUsedMb": 0,
+      "quotaMaxMb": 1024
+    },
+    "tasks": [
+      {
+        "id": "vid-A1",
+        "title": "Video A"
+      }
+    ],
+    "quotaSnapshot": {
+      "coins": 12,
+      "referralState": {
+        "myReferralCode": "",
+        "invitedUsers": [],
+        "vipUnlockedByReferral": false
+      },
+      "vipState": {
+        "vipActive": false,
+        "vipPlan": "1",
+        "vipExpiry": 0,
+        "planName": ""
+      }
+    },
+    "coins": 12,
+    "referralState": {
+      "myReferralCode": "",
+      "invitedUsers": [],
+      "vipUnlockedByReferral": false
+    },
+    "vipState": {
+      "vipActive": false,
+      "vipPlan": "1",
+      "vipExpiry": 0,
+      "planName": ""
+    },
+    "updatedAt": 1795913173448
+  },
+  "09120002299": {
+    "identifier": "09120002299",
+    "user": {
+      "id": "user-1a24606aacfd",
+      "name": "09120002299",
+      "email": "09120002299",
+      "phone": "09120002299",
+      "country": "IR",
+      "passwordHash": "scrypt$f998edc4c444c44120426e1256a5f63d$56ab971235b4df93f72803b4ab6e78622b0bb7da6e0fcf3a997ce66b849831d893e57ba9c10c2923d647ee67b464436a38abde1cb0eee38c5cefe2de20cb5ef0",
+      "avatarUrl": "",
+      "plan": "Free",
+      "quotaUsedMb": 0,
+      "quotaMaxMb": 1024
+    },
+    "tasks": [],
+    "quotaSnapshot": {
+      "coins": 0,
+      "referralState": {
+        "myReferralCode": "",
+        "invitedUsers": [],
+        "vipUnlockedByReferral": false
+      },
+      "vipState": {
+        "vipActive": false,
+        "vipPlan": "1",
+        "vipExpiry": 0,
+        "planName": ""
+      }
+    },
+    "createdAt": 1795913173572,
+    "updatedAt": 1795913173572
+  }
+}

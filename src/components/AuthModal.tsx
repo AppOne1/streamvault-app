@@ -32,9 +32,17 @@ import {
   syncReferralFromCloud
 } from '../services/quotaService';
 import {
+  changePasswordWithServer,
+  computePortableLocalPasswordHash,
   getLocalizedGuestName,
   isDefaultGuestName,
+  isValidEmailOrPhoneAccount,
+  loginAccountWithServer,
+  normalizeAccountKey,
+  registerAccountWithServer,
+  resetPasswordWithServer,
   restoreAccountVaultSnapshot,
+  saveAccountVaultSnapshot,
   setLockedAccountCurrency
 } from '../services/storageService';
 import { getOrCreateDeviceId } from '../services/deviceService';
@@ -109,8 +117,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const isRtl = isFa || isAr;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Guest / Unauthenticated mode: 'login' | 'register' | 'forgot' (Defaults to single-page 'login' view matching Screenshot 3)
   const [guestMode, setGuestMode] = useState<'register' | 'login' | 'forgot'>('login');
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showGoogleQuickPrompt, setShowGoogleQuickPrompt] = useState(false);
   const [googleEmailInput, setGoogleEmailInput] = useState('');
@@ -306,12 +314,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const isValidEmailOrPhone = (raw: string): boolean => {
     const cleaned = sanitizeAuthInput(normalizeDigits(raw)).trim();
-    if (!cleaned || cleaned.length < 3 || cleaned.length > 120) return false;
-    return true;
+    return isValidEmailOrPhoneAccount(cleaned);
   };
 
-  // Deterministic Security Hash for Password Storage (CafeBazaar / Myket Security Standard)
-  const computeSecurePasswordDigest = (plain: string): string => {
+  // Legacy hardware-bound digest (kept only for backward compatibility verifying old accounts)
+  const computeLegacyPasswordDigest = (plain: string): string => {
     const salted = `OD_SEC_V2::${plain}::${fixedHardwareId.slice(0, 8)}`;
     let h1 = 0xdeadbeef ^ salted.length;
     let h2 = 0x41c6ce57 ^ salted.length;
@@ -329,7 +336,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleGoogleSignIn = async (overrideGmail?: string) => {
     setStatusMessage(null);
 
-    // 1. Check Native Android Bridge if running inside APK with Google Sign-In Bridge
     const winAny = window as any;
     if (winAny?.AndroidGoogleAuth?.signIn && !overrideGmail) {
       try {
@@ -340,26 +346,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
     }
 
-    const candidateGmail = sanitizeAuthInput(
-      normalizeDigits(overrideGmail || googleEmailInput || (email.includes('@') ? email : ''))
-    ).toLowerCase();
+    const candidateGmail = normalizeAccountKey(
+      sanitizeAuthInput(
+        normalizeDigits(overrideGmail || googleEmailInput || (email.includes('@') ? email : ''))
+      )
+    );
 
-    if (!candidateGmail || !candidateGmail.includes('@')) {
+    if (!candidateGmail || !isValidEmailOrPhoneAccount(candidateGmail) || !candidateGmail.includes('@')) {
       setShowGoogleQuickPrompt(true);
       return;
     }
 
-    const savedVault = await restoreAccountVaultSnapshot(candidateGmail);
+    const savedVault = await restoreAccountVaultSnapshot(candidateGmail, {
+      replaceQuota: true,
+      skipCloud: true
+    });
 
     const effectiveCountry: UserCountryCode =
-      savedVault?.user?.country || session.user.country || (language === 'fa' ? 'IR' : country);
+      savedVault?.user?.country || (language === 'fa' ? 'IR' : country);
     setLockedAccountCurrency(effectiveCountry === 'IR' || language === 'fa' ? 'toman' : 'usdt');
+
+    const latestQuota = syncAccountVipAndReferral(candidateGmail);
 
     if (registerReferralCode.trim().length >= 3) {
       submitReferralCodeOrInvite(sanitizeAuthInput(registerReferralCode.trim()), candidateGmail);
     }
 
-    const latestQuota = syncAccountVipAndReferral(candidateGmail);
     const latestReferral = getReferralInfo();
     setQuota(latestQuota);
     setReferralInfo(latestReferral);
@@ -370,22 +382,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         ? savedVault.user.name
         : candidateGmail.split('@')[0]) || getLocalizedGuestName(language);
 
-    onUpdateSession({
+    const nextSession: UserSession = {
       isLoggedIn: true,
       user: {
-        ...session.user,
-        ...savedVault?.user,
         id: savedVault?.user?.id || `google-${Date.now()}`,
         name: displayName,
         email: candidateGmail,
         country: effectiveCountry,
-        avatarUrl: avatarUrl || savedVault?.user?.avatarUrl,
+        avatarUrl: savedVault?.user?.avatarUrl || '',
         plan: latestQuota.isPro ? 'VIP Pro' : 'Free',
         vipExpiry: latestQuota.proExpiryDate,
         vipPlan: latestQuota.proPlanName,
-        referralCode: latestReferral.myReferralCode
+        referralCode: latestReferral.myReferralCode,
+        quotaUsedMb: savedVault?.user?.quotaUsedMb || 0,
+        quotaMaxMb: savedVault?.user?.quotaMaxMb || 1024
       }
-    });
+    };
+
+    onUpdateSession(nextSession);
 
     setShowGoogleQuickPrompt(false);
     setRegisterReferralCode('');
@@ -393,12 +407,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     onClose();
   };
 
-  // 1. Single-Page Modern Login / Registration Handler (Supports Username, Email OR Mobile Phone Number + Referral)
+  // 1. Strict Login / Registration Handler (Strictly isolated per normalized Email or Mobile Phone + Password)
   const handleGuestAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingAuth) return;
     setStatusMessage(null);
 
-    // Brute-force rate limit protection (CafeBazaar / Myket Security Standard)
+    // Brute-force rate limit protection
     if (lockoutUntil > Date.now()) {
       const waitSec = Math.ceil((lockoutUntil - Date.now()) / 1000);
       setStatusMessage({
@@ -412,17 +427,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    const cleanIdentifier = sanitizeAuthInput(normalizeDigits(email.trim()));
+    const cleanIdentifier = normalizeAccountKey(sanitizeAuthInput(normalizeDigits(email.trim())));
     const cleanPass = sanitizeAuthInput(password.trim());
 
-    if (!isValidEmailOrPhone(cleanIdentifier)) {
+    if (!isValidEmailOrPhoneAccount(cleanIdentifier)) {
       setStatusMessage({
         type: 'error',
         text: isFa
-          ? 'لطفاً نام کاربری، آدرس ایمیل یا شماره موبایل معتبر وارد نمایید.'
+          ? 'لطفاً شماره موبایل معتبر (مثلاً 09123456789) یا آدرس ایمیل معتبر وارد نمایید.'
           : isAr
-          ? 'يرجى إدخال اسم مستخدم أو بريد إلكتروني أو رقم هاتف صحيح.'
-          : 'Please enter a valid username, email address, or mobile phone number.'
+          ? 'يرجى إدخال رقم هاتف صحيح أو بريد إلكتروني صحيح.'
+          : 'Please enter a valid mobile phone number or email address.'
       });
       return;
     }
@@ -439,115 +454,233 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    const hashedPass = computeSecurePasswordDigest(cleanPass);
-    const savedVault = await restoreAccountVaultSnapshot(cleanIdentifier);
+    setIsSubmittingAuth(true);
+    try {
+      const portableHash = computePortableLocalPasswordHash(cleanPass, cleanIdentifier);
+      const legacyDigest = computeLegacyPasswordDigest(cleanPass);
+      const isEmailId = cleanIdentifier.includes('@');
 
-    if (guestMode === 'login') {
-      const expectedHash = savedVault?.user?.passwordHash || (
-        session.user.email && session.user.email.toLowerCase() === cleanIdentifier.toLowerCase()
-          ? session.user.passwordHash
-          : undefined
-      );
-      if (
-        expectedHash &&
-        expectedHash !== cleanPass &&
-        expectedHash !== hashedPass
-      ) {
-        const nextFails = failedAttempts + 1;
-        setFailedAttempts(nextFails);
-        if (nextFails >= 5) {
-          setLockoutUntil(Date.now() + 30000);
-        }
-        setStatusMessage({
-          type: 'error',
-          text: isFa
-            ? 'رمز عبور واردشده نادرست است! در صورت فراموشی، گزینه «رمز عبورم را فراموش کرده‌ام» را بزنید.'
-            : isAr
-            ? 'كلمة المرور غير صحيحة! استخدم خيار نسيت كلمة المرور إذا لزم الأمر.'
-            : 'Incorrect password! Tap Forgot Password below if needed.'
+      let resolvedVault: Awaited<ReturnType<typeof restoreAccountVaultSnapshot>> = null;
+
+      if (guestMode === 'register') {
+        const regRes = await registerAccountWithServer({
+          identifier: cleanIdentifier,
+          password: cleanPass,
+          name: !isDefaultGuestName(name) && sanitizeAuthInput(name) ? sanitizeAuthInput(name) : undefined,
+          country,
+          referralCode: registerReferralCode.trim() ? sanitizeAuthInput(registerReferralCode.trim()) : undefined,
+          hardwareId: fixedHardwareId
         });
-        return;
+
+        if (regRes.ok) {
+          resolvedVault = regRes.vault || null;
+        } else if (regRes.offlineFallback) {
+          // Offline fallback: strictly prevent overwriting an existing local account
+          const existingLocal = await restoreAccountVaultSnapshot(cleanIdentifier, { skipCloud: true });
+          if (existingLocal) {
+            setStatusMessage({
+              type: 'error',
+              text: isFa
+                ? 'این شماره همراه یا ایمیل قبلاً ثبت‌نام شده است! لطفاً از تب «ورود» وارد شوید.'
+                : isAr
+                ? 'هذا الرقم أو البريد مسجل بالفعل! يرجى استخدام تبويب تسجيل الدخول.'
+                : 'This phone number or email is already registered! Please use Sign In.'
+            });
+            return;
+          }
+          resolvedVault = null;
+        } else {
+          setStatusMessage({
+            type: 'error',
+            text:
+              regRes.code === 'ACCOUNT_EXISTS'
+                ? isFa
+                  ? 'این شماره همراه یا ایمیل قبلاً ثبت‌نام شده است! لطفاً از تب «ورود» وارد شوید.'
+                  : isAr
+                  ? 'هذا الرقم أو البريد مسجل بالفعل! يرجى استخدام تسجيل الدخول.'
+                  : 'This phone number or email is already registered! Please sign in.'
+                : regRes.error ||
+                  (isFa ? 'خطا در ثبت‌نام حساب کاربری.' : 'Registration failed.')
+          });
+          return;
+        }
+      } else {
+        // LOGIN MODE: Strictly verify account existence AND password match
+        const loginRes = await loginAccountWithServer({
+          identifier: cleanIdentifier,
+          password: cleanPass,
+          legacyDigest
+        });
+
+        if (loginRes.ok) {
+          // Merge with any local offline metadata belonging strictly to THIS same account
+          const localMatch = await restoreAccountVaultSnapshot(cleanIdentifier, { skipCloud: true });
+          resolvedVault = loginRes.vault || localMatch || null;
+        } else if (loginRes.offlineFallback) {
+          // Offline APK fallback: strictly require local vault for THIS exact phone/email + matching password
+          const localVault = await restoreAccountVaultSnapshot(cleanIdentifier, { skipCloud: true });
+          if (!localVault) {
+            setStatusMessage({
+              type: 'error',
+              text: isFa
+                ? 'حسابی با این شماره همراه یا ایمیل یافت نشد! لطفاً ابتدا از تب «ساخت حساب جدید» ثبت‌نام کنید.'
+                : isAr
+                ? 'لم يتم العثور على حساب بهذا الرقم أو البريد! يرجى إنشاء حساب جديد أولاً.'
+                : 'No account found with this phone or email! Please sign up first.'
+            });
+            return;
+          }
+          const expectedHash = localVault.user?.passwordHash;
+          const matchesLocal =
+            Boolean(expectedHash) &&
+            (expectedHash === portableHash ||
+              expectedHash === legacyDigest ||
+              expectedHash === cleanPass);
+          if (!matchesLocal) {
+            const nextFails = failedAttempts + 1;
+            setFailedAttempts(nextFails);
+            if (nextFails >= 5) {
+              setLockoutUntil(Date.now() + 30000);
+            }
+            setStatusMessage({
+              type: 'error',
+              text: isFa
+                ? 'شماره همراه / ایمیل و رمز عبور با یکدیگر مطابقت ندارند!'
+                : isAr
+                ? 'رقم الهاتف أو البريد الإلكتروني وكلمة المرور غير متطابقين!'
+                : 'Phone/email and password do not match!'
+            });
+            return;
+          }
+          resolvedVault = localVault;
+        } else {
+          if (loginRes.code === 'INVALID_CREDENTIALS') {
+            const nextFails = failedAttempts + 1;
+            setFailedAttempts(nextFails);
+            if (nextFails >= 5) {
+              setLockoutUntil(Date.now() + 30000);
+            }
+            setStatusMessage({
+              type: 'error',
+              text: isFa
+                ? 'شماره همراه / ایمیل و رمز عبور با یکدیگر مطابقت ندارند! لطفاً مجدد بررسی کنید.'
+                : isAr
+                ? 'رقم الهاتف أو البريد الإلكتروني وكلمة المرور غير متطابقين!'
+                : 'Phone/email and password do not match!'
+            });
+            return;
+          }
+          if (loginRes.code === 'ACCOUNT_NOT_FOUND') {
+            setStatusMessage({
+              type: 'error',
+              text: isFa
+                ? 'حسابی با این شماره همراه یا ایمیل ثبت نشده است! برای ساخت حساب روی «ساخت حساب جدید» بزنید.'
+                : isAr
+                ? 'لا يوجد حساب مسجل بهذا الرقم أو البريد! اضغط على «إنشاء حساب جديد».'
+                : 'No account registered with this phone or email! Switch to Sign Up to create one.'
+            });
+            return;
+          }
+          setStatusMessage({
+            type: 'error',
+            text:
+              loginRes.error ||
+              (isFa
+                ? 'شماره همراه / ایمیل و رمز عبور با یکدیگر مطابقت ندارند!'
+                : 'Invalid credentials.')
+          });
+          return;
+        }
       }
-    }
 
-    setFailedAttempts(0);
+      setFailedAttempts(0);
 
-    // Lock account currency type permanently at registration/login based on selected country / initial language
-    const effectiveCountry: UserCountryCode =
-      guestMode === 'register'
-        ? country
-        : savedVault?.user?.country || session.user.country || (language === 'fa' ? 'IR' : country);
-    setLockedAccountCurrency(effectiveCountry === 'IR' || language === 'fa' ? 'toman' : 'usdt');
+      // Lock currency strictly based on this account's country
+      const effectiveCountry: UserCountryCode =
+        guestMode === 'register'
+          ? country
+          : resolvedVault?.user?.country || (language === 'fa' ? 'IR' : country);
+      setLockedAccountCurrency(effectiveCountry === 'IR' || language === 'fa' ? 'toman' : 'usdt');
 
-    // Bind and restore any account-bound VIP subscription, coins, daily quota, daily check-in & permanent referral code for this account
-    syncAccountVipAndReferral(cleanIdentifier);
-
-    // Process optional referral code on the single-page login/signup screen
-    if (registerReferralCode.trim().length >= 3) {
-      submitReferralCodeOrInvite(sanitizeAuthInput(registerReferralCode.trim()), cleanIdentifier);
-    }
-
-    const latestQuota = getDailyQuota();
-    const latestReferral = getReferralInfo();
-    setQuota(latestQuota);
-    setReferralInfo(latestReferral);
-    setCoinsBalance(getCoinsBalance());
-
-    const fallbackName = cleanIdentifier.includes('@')
-      ? cleanIdentifier.split('@')[0]
-      : cleanIdentifier;
-    const restoredName =
-      savedVault?.user?.name && !isDefaultGuestName(savedVault.user.name)
-        ? savedVault.user.name
-        : !isDefaultGuestName(name) && sanitizeAuthInput(name)
-        ? sanitizeAuthInput(name)
-        : fallbackName || getLocalizedGuestName(language);
-
-    onUpdateSession({
-      isLoggedIn: true,
-      user: {
-        ...session.user,
-        ...savedVault?.user,
-        id: savedVault?.user?.id || `user-${Date.now()}`,
-        name: restoredName,
-        email: cleanIdentifier,
-        country: effectiveCountry,
-        passwordHash: hashedPass,
-        avatarUrl: avatarUrl || savedVault?.user?.avatarUrl,
-        plan: latestQuota.isPro ? 'VIP Pro' : 'Free',
-        vipExpiry: latestQuota.proExpiryDate,
-        vipPlan: latestQuota.proPlanName,
-        referralCode: latestReferral.myReferralCode
+      // Switch quota/coins/referrals/VIP strictly to THIS isolated account
+      syncAccountVipAndReferral(cleanIdentifier);
+      if (resolvedVault?.quotaSnapshot) {
+        await restoreAccountVaultSnapshot(cleanIdentifier, { replaceQuota: true });
       }
-    });
 
-    setPassword('');
-    setRegisterReferralCode('');
-    setCaptcha(createMathChallenge());
-    setCaptchaInput('');
-    setStatusMessage(null);
+      // Process optional referral code on registration
+      if (guestMode === 'register' && registerReferralCode.trim().length >= 3) {
+        submitReferralCodeOrInvite(sanitizeAuthInput(registerReferralCode.trim()), cleanIdentifier);
+      }
 
-    // Immediately enter the main app dashboard and trigger localized Welcome Toast
-    onAuthSuccess?.();
-    onClose();
+      const latestQuota = getDailyQuota();
+      const latestReferral = getReferralInfo();
+      setQuota(latestQuota);
+      setReferralInfo(latestReferral);
+      setCoinsBalance(getCoinsBalance());
+
+      const fallbackName = isEmailId ? cleanIdentifier.split('@')[0] : cleanIdentifier;
+      const restoredName =
+        resolvedVault?.user?.name && !isDefaultGuestName(resolvedVault.user.name)
+          ? resolvedVault.user.name
+          : !isDefaultGuestName(name) && sanitizeAuthInput(name)
+          ? sanitizeAuthInput(name)
+          : fallbackName || getLocalizedGuestName(language);
+
+      // Build a strictly fresh isolated UserSession — NEVER spread previous `session.user`!
+      const nextSession: UserSession = {
+        isLoggedIn: true,
+        user: {
+          id: resolvedVault?.user?.id || `user-${Date.now()}`,
+          name: restoredName,
+          email: cleanIdentifier,
+          phone: isEmailId ? resolvedVault?.user?.phone : cleanIdentifier,
+          country: effectiveCountry,
+          passwordHash: portableHash,
+          avatarUrl: resolvedVault?.user?.avatarUrl || '',
+          plan: latestQuota.isPro ? 'VIP Pro' : 'Free',
+          vipExpiry: latestQuota.proExpiryDate,
+          vipPlan: latestQuota.proPlanName,
+          referralCode: latestReferral.myReferralCode,
+          quotaUsedMb: resolvedVault?.user?.quotaUsedMb || 0,
+          quotaMaxMb: resolvedVault?.user?.quotaMaxMb || 1024
+        }
+      };
+
+      // Persist the new/restored local vault immediately so offline re-login works with portableHash
+      saveAccountVaultSnapshot(nextSession, resolvedVault?.tasks || []);
+      onUpdateSession(nextSession);
+
+      setPassword('');
+      setRegisterReferralCode('');
+      setCaptcha(createMathChallenge());
+      setCaptchaInput('');
+      setStatusMessage(null);
+
+      onAuthSuccess?.();
+      onClose();
+    } finally {
+      setIsSubmittingAuth(false);
+    }
   };
 
-  // 2. Simple Forgot Password Handler
+  // 2. Forgot Password Handler (Resets password strictly for an existing registered account)
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingAuth) return;
     setStatusMessage(null);
 
-    const cleanIdentifier = normalizeDigits(email.trim());
-    const cleanNewPass = newPassword.trim();
+    const cleanIdentifier = normalizeAccountKey(sanitizeAuthInput(normalizeDigits(email.trim())));
+    const cleanNewPass = sanitizeAuthInput(newPassword.trim());
 
-    if (!isValidEmailOrPhone(cleanIdentifier)) {
+    if (!isValidEmailOrPhoneAccount(cleanIdentifier)) {
       setStatusMessage({
         type: 'error',
         text: isFa
-          ? 'لطفاً ایمیل یا شماره موبایل حساب خود را وارد نمایید.'
+          ? 'لطفاً ایمیل یا شماره موبایل معتبر حساب خود را وارد نمایید.'
           : isAr
           ? 'يرجى إدخال البريد الإلكتروني أو رقم الهاتف الخاص بحسابك.'
-          : 'Please enter your account email or mobile number.'
+          : 'Please enter your valid account email or mobile number.'
       });
       return;
     }
@@ -564,53 +697,95 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    const savedVault = await restoreAccountVaultSnapshot(cleanIdentifier);
-    const latestQuota = syncAccountVipAndReferral(cleanIdentifier);
-    const latestReferral = getReferralInfo();
-    setQuota(latestQuota);
-    setReferralInfo(latestReferral);
-    setCoinsBalance(getCoinsBalance());
+    setIsSubmittingAuth(true);
+    try {
+      const portableHash = computePortableLocalPasswordHash(cleanNewPass, cleanIdentifier);
+      const resetRes = await resetPasswordWithServer({
+        identifier: cleanIdentifier,
+        newPassword: cleanNewPass
+      });
 
-    onUpdateSession({
-      ...session,
-      isLoggedIn: true,
-      user: {
-        ...session.user,
-        ...savedVault?.user,
-        email: cleanIdentifier,
-        name:
-          (savedVault?.user?.name && !isDefaultGuestName(savedVault.user.name)
-            ? savedVault.user.name
-            : !isDefaultGuestName(name) && name.trim()) ||
-          (cleanIdentifier.includes('@') ? cleanIdentifier.split('@')[0] : cleanIdentifier),
-        passwordHash: computeSecurePasswordDigest(cleanNewPass),
-        avatarUrl: avatarUrl || savedVault?.user?.avatarUrl,
-        plan: latestQuota.isPro ? 'VIP Pro' : 'Free',
-        vipExpiry: latestQuota.proExpiryDate,
-        vipPlan: latestQuota.proPlanName,
-        referralCode: latestReferral.myReferralCode
+      let savedVault: Awaited<ReturnType<typeof restoreAccountVaultSnapshot>> = null;
+      if (resetRes.ok) {
+        savedVault = resetRes.vault || (await restoreAccountVaultSnapshot(cleanIdentifier, { replaceQuota: true }));
+      } else if (resetRes.offlineFallback) {
+        savedVault = await restoreAccountVaultSnapshot(cleanIdentifier, { replaceQuota: true, skipCloud: true });
+        if (!savedVault) {
+          setStatusMessage({
+            type: 'error',
+            text: isFa
+              ? 'حسابی با این شماره همراه یا ایمیل یافت نشد.'
+              : isAr
+              ? 'لم يتم العثور على حساب بهذا الرقم أو البريد.'
+              : 'No account found with this phone or email.'
+          });
+          return;
+        }
+      } else {
+        setStatusMessage({
+          type: 'error',
+          text:
+            resetRes.error ||
+            (isFa
+              ? 'حسابی با این شماره همراه یا ایمیل ثبت نشده است.'
+              : 'Account not found.')
+        });
+        return;
       }
-    });
 
-    setNewPassword('');
-    setGuestMode('login');
-    setStatusMessage(null);
+      const latestQuota = syncAccountVipAndReferral(cleanIdentifier);
+      const latestReferral = getReferralInfo();
+      setQuota(latestQuota);
+      setReferralInfo(latestReferral);
+      setCoinsBalance(getCoinsBalance());
 
-    // Immediately enter the main app dashboard and trigger localized Welcome Toast
-    onAuthSuccess?.();
-    onClose();
+      const isEmailId = cleanIdentifier.includes('@');
+      const nextSession: UserSession = {
+        isLoggedIn: true,
+        user: {
+          id: savedVault?.user?.id || `user-${Date.now()}`,
+          email: cleanIdentifier,
+          phone: isEmailId ? savedVault?.user?.phone : cleanIdentifier,
+          country: savedVault?.user?.country || (language === 'fa' ? 'IR' : country),
+          name:
+            (savedVault?.user?.name && !isDefaultGuestName(savedVault.user.name)
+              ? savedVault.user.name
+              : isEmailId
+              ? cleanIdentifier.split('@')[0]
+              : cleanIdentifier),
+          passwordHash: portableHash,
+          avatarUrl: savedVault?.user?.avatarUrl || '',
+          plan: latestQuota.isPro ? 'VIP Pro' : 'Free',
+          vipExpiry: latestQuota.proExpiryDate,
+          vipPlan: latestQuota.proPlanName,
+          referralCode: latestReferral.myReferralCode,
+          quotaUsedMb: savedVault?.user?.quotaUsedMb || 0,
+          quotaMaxMb: savedVault?.user?.quotaMaxMb || 1024
+        }
+      };
+
+      saveAccountVaultSnapshot(nextSession, savedVault?.tasks || []);
+      onUpdateSession(nextSession);
+
+      setNewPassword('');
+      setGuestMode('login');
+      setStatusMessage(null);
+      onAuthSuccess?.();
+      onClose();
+    } finally {
+      setIsSubmittingAuth(false);
+    }
   };
 
-  // 3. Logged-in Personal Profile Save Info (No Math Captcha here — only in Registration/Login!)
+  // 3. Logged-in Personal Profile Save Info
   const handleSaveProfileInfo = (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMessage(null);
 
-    const cleanName =
-      name.trim() || getLocalizedGuestName(language);
-    const cleanIdentifier = normalizeDigits(email.trim());
+    const cleanName = name.trim() || getLocalizedGuestName(language);
+    const cleanIdentifier = normalizeAccountKey(sanitizeAuthInput(normalizeDigits(email.trim())));
 
-    if (!isValidEmailOrPhone(cleanIdentifier)) {
+    if (!isValidEmailOrPhoneAccount(cleanIdentifier)) {
       setStatusMessage({
         type: 'error',
         text: isFa
@@ -633,6 +808,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         ...session.user,
         name: cleanName,
         email: cleanIdentifier,
+        phone: cleanIdentifier.includes('@') ? session.user.phone : cleanIdentifier,
         country,
         avatarUrl,
         plan: latestQuota.isPro ? 'VIP Pro' : 'Free',
@@ -652,24 +828,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     });
   };
 
-  // 4. Logged-in Personal Profile Change Password
-  const handleChangePassword = (e: React.FormEvent) => {
+  // 4. Logged-in Personal Profile Change Password (Hashed locally & verified with scrypt on server)
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMessage(null);
 
-    if (session.user.passwordHash && currentPassword && currentPassword !== session.user.passwordHash) {
-      setStatusMessage({
-        type: 'error',
-        text: isFa
-          ? 'رمز عبور فعلی نادرست است!'
-          : isAr
-          ? 'كلمة المرور الحالية غير صحيحة!'
-          : 'Current password is incorrect!'
-      });
-      return;
-    }
+    const cleanCurrent = sanitizeAuthInput(currentPassword.trim());
+    const cleanNew = sanitizeAuthInput(newPassword.trim());
+    const accountId = normalizeAccountKey(session.user.email || session.user.phone || '');
 
-    if (newPassword.trim().length < 4) {
+    if (cleanNew.length < 4) {
       setStatusMessage({
         type: 'error',
         text: isFa
@@ -681,12 +849,54 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
+    const serverRes = await changePasswordWithServer({
+      currentPassword: cleanCurrent,
+      newPassword: cleanNew
+    });
+
+    if (!serverRes.ok) {
+      if (!serverRes.offlineFallback) {
+        setStatusMessage({
+          type: 'error',
+          text:
+            serverRes.error ||
+            (isFa
+              ? 'رمز عبور فعلی نادرست است!'
+              : isAr
+              ? 'كلمة المرور الحالية غير صحيحة!'
+              : 'Current password is incorrect!')
+        });
+        return;
+      }
+
+      // Offline verification fallback
+      const currentPortable = computePortableLocalPasswordHash(cleanCurrent, accountId);
+      const currentLegacy = computeLegacyPasswordDigest(cleanCurrent);
+      if (
+        session.user.passwordHash &&
+        session.user.passwordHash !== currentPortable &&
+        session.user.passwordHash !== currentLegacy &&
+        session.user.passwordHash !== cleanCurrent
+      ) {
+        setStatusMessage({
+          type: 'error',
+          text: isFa
+            ? 'رمز عبور فعلی نادرست است!'
+            : isAr
+            ? 'كلمة المرور الحالية غير صحيحة!'
+            : 'Current password is incorrect!'
+        });
+        return;
+      }
+    }
+
+    const nextHash = computePortableLocalPasswordHash(cleanNew, accountId);
     onUpdateSession({
       ...session,
       isLoggedIn: true,
       user: {
         ...session.user,
-        passwordHash: newPassword.trim()
+        passwordHash: nextHash
       }
     });
 
@@ -983,6 +1193,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </form>
               ) : (
                 <form onSubmit={handleGuestAuthSubmit} className="space-y-3">
+                  {/* Clear Login vs Create New Account Segmented Switcher */}
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGuestMode('login');
+                        setStatusMessage(null);
+                      }}
+                      className={`py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                        guestMode === 'login'
+                          ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {isFa ? 'ورود به حساب' : isAr ? 'تسجيل الدخول' : 'Sign In'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGuestMode('register');
+                        setStatusMessage(null);
+                      }}
+                      className={`py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                        guestMode === 'register'
+                          ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {isFa ? 'ساخت حساب جدید' : isAr ? 'إنشاء حساب جديد' : 'Create Account'}
+                    </button>
+                  </div>
+
                   {/* Email / Mobile Input */}
                   <div>
                     <input
@@ -994,7 +1236,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder={
                         isFa
-                          ? 'ایمیل یا شماره موبایل'
+                          ? 'ایمیل یا شماره موبایل (مثلاً 09123456789)'
                           : isAr
                           ? 'البريد الإلكتروني أو رقم الهاتف'
                           : 'Email or Mobile Number'
@@ -1012,7 +1254,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       autoComplete={guestMode === 'register' ? 'new-password' : 'current-password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={isFa ? 'رمز عبور' : isAr ? 'كلمة المرور' : 'Password'}
+                      placeholder={isFa ? 'رمز عبور (حداقل ۴ کاراکتر)' : isAr ? 'كلمة المرور' : 'Password (min 4 chars)'}
                       className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 text-xs sm:text-sm font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 transition-colors"
                     />
                     <button
@@ -1043,42 +1285,51 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </button>
                     <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
                       <ShieldCheck className="w-3 h-3" />
-                      <span>{isFa ? 'امنیت رمزنگاری‌شده' : isAr ? 'حماية مشفرة' : 'Encrypted'}</span>
+                      <span>{isFa ? 'حساب اختصاصی امن' : isAr ? 'حساب خاص آمن' : 'Secure Account'}</span>
                     </span>
                   </div>
 
-                  {/* Referral Code Field on the Same Single Page */}
-                  <div className="relative">
-                    <Gift className="w-4 h-4 text-indigo-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={registerReferralCode}
-                      onChange={(e) => setRegisterReferralCode(e.target.value.toUpperCase())}
-                      placeholder={
-                        isFa
-                          ? 'کد معرف / رفرال دوستان (اختیاری - مثال: OD-XXXX)'
-                          : isAr
-                          ? 'كود الدعوة / الإحالة (اختياري - OD-XXXX)'
-                          : 'Referral Code (Optional - e.g. OD-XXXX)'
-                      }
-                      className="w-full pr-10 pl-4 py-2.5 rounded-2xl bg-slate-100/80 dark:bg-slate-800/60 border border-dashed border-indigo-400/50 dark:border-indigo-500/40 text-xs font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-indigo-500 transition-colors"
-                    />
-                  </div>
+                  {/* Referral Code Field ONLY on Create Account mode */}
+                  {guestMode === 'register' && (
+                    <div className="relative">
+                      <Gift className="w-4 h-4 text-indigo-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={registerReferralCode}
+                        onChange={(e) => setRegisterReferralCode(e.target.value.toUpperCase())}
+                        placeholder={
+                          isFa
+                            ? 'کد معرف / رفرال دوستان (اختیاری - مثال: OD-XXXX)'
+                            : isAr
+                            ? 'كود الدعوة / الإحالة (اختياري - OD-XXXX)'
+                            : 'Referral Code (Optional - e.g. OD-XXXX)'
+                        }
+                        className="w-full pr-10 pl-4 py-2.5 rounded-2xl bg-slate-100/80 dark:bg-slate-800/60 border border-dashed border-indigo-400/50 dark:border-indigo-500/40 text-xs font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-indigo-500 transition-colors"
+                      />
+                    </div>
+                  )}
 
-                  {/* Primary Green Action Button (Matching Screenshot 3) */}
+                  {/* Primary Green Action Button */}
                   <button
                     type="submit"
-                    className="w-full py-3 px-4 rounded-2xl text-sm font-black text-slate-950 bg-emerald-500 hover:bg-emerald-400 shadow-lg shadow-emerald-500/20 transition-all active:scale-98 cursor-pointer"
+                    disabled={isSubmittingAuth}
+                    className="w-full py-3 px-4 rounded-2xl text-sm font-black text-slate-950 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 shadow-lg shadow-emerald-500/20 transition-all active:scale-98 cursor-pointer"
                   >
-                    {guestMode === 'register'
+                    {isSubmittingAuth
                       ? isFa
-                        ? 'ثبت‌نام و ورود'
+                        ? 'در حال بررسی...'
+                        : isAr
+                        ? 'جاري التحقق...'
+                        : 'Verifying...'
+                      : guestMode === 'register'
+                      ? isFa
+                        ? 'ثبت‌نام و ساخت حساب جدید'
                         : isAr
                         ? 'إنشاء حساب والدخول'
                         : 'Sign Up & Enter'
                       : isFa
-                      ? 'ورود'
+                      ? 'ورود به حساب'
                       : isAr
                       ? 'تسجيل الدخول'
                       : 'Sign In'}
